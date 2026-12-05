@@ -76,8 +76,8 @@ String formatDistanceWithUnit(
   return '${(metres / 1000).round()} km';
 }
 
-/// Formats an alarm trigger radius (100m to 3000m) with enough precision that
-/// every step on the radius slider shows a distinct value in both KM and Miles.
+/// Formats an alarm trigger radius (100 m up to 100 km) with up to 2 decimal
+/// places so every slider step and custom input shows a distinct, accurate label.
 String formatRadiusWithUnit(
   double metres, [
   DistanceUnit unit = DistanceUnit.km,
@@ -88,14 +88,22 @@ String formatRadiusWithUnit(
       final feet = ((metres * feetPerMetre) / 10).round() * 10;
       return '$feet ft';
     }
-    // Show up to 2 decimal places (e.g. 0.25 mi, 0.5 mi, 1.0 mi, 1.86 mi) so
-    // consecutive 100m slider steps never display the exact same label.
-    final twoDec = miles.toStringAsFixed(2);
-    final trimmed =
-        twoDec.endsWith('0') ? miles.toStringAsFixed(1) : twoDec;
-    return '$trimmed mi';
+    return '${_formatUpToTwoDecimals(miles)} mi';
   }
 
-  if (metres >= 1000) return '${(metres / 1000).toStringAsFixed(1)} km';
+  if (metres >= 1000) {
+    return '${_formatUpToTwoDecimals(metres / 1000)} km';
+  }
   return '${metres.round()} m';
+}
+
+String _formatUpToTwoDecimals(double value) {
+  final twoDec = value.toStringAsFixed(2);
+  if (twoDec.endsWith('.00')) {
+    return value >= 10 ? value.round().toString() : value.toStringAsFixed(1);
+  }
+  if (twoDec.endsWith('0')) {
+    return value.toStringAsFixed(1);
+  }
+  return twoDec;
 }

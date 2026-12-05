@@ -1,0 +1,5 @@
+• Custom radius up to 100 km (or 62.14 mi) by tapping the radius value.
+• Option for a regular notification instead of a full-screen alarm per reminder.
+• Active time-of-day windows and trigger-on-Nth-arrival inside Schedule.
+• Background music and podcasts pause when an alarm rings and resume on dismiss.
+• Better offline background survival under Xiaomi and OEM battery savers, plus smoother maps.

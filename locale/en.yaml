@@ -43,8 +43,13 @@ alarm:
   # The channel names Android shows in its own notification settings.
   channel_alarm_name: Location alarms
   channel_alarm_description: Alerts you when you arrive near a saved destination
+  channel_reminder_name: Location notifications
+  channel_reminder_description: Standard notifications when you arrive near a saved destination
   channel_watch_name: Watching for destinations
   channel_watch_description: Shows while LocReminder is watching for your destination
+
+  reminder_notification_title: You're near {place}
+  reminder_notification_body: You've arrived at your destination.
 
   notify_arrived_body: Tap to open your alarm.
   notify_stopped_title: Your alarm stopped watching
@@ -101,7 +106,7 @@ store:
     📝 Give each alarm a task in your own words — "Buy medicine" — or let it take the name of the place
     🔁 Repeat an alarm every day, or on the weekdays you choose, for a commute or a standing errand
     📋 Multiple alarms, each with its own trigger radius, and live distance to each
-    📏 Adjustable radius from 100 m to 3 km (or 330 ft to 1.9 mi in Miles mode), so you get as much warning as you need
+    📏 Adjustable radius from 100 m to 100 km (or 330 ft to 62 mi in Miles mode), so you get as much warning as you need
     🌗 Light and dark themes
     📶 Works with no signal: the alarm runs on GPS alone and never needs a connection, and the map is kept on your phone so it still draws in a dead spot
     🔋 Battery-aware: checks rarely when you are far away, more often as you approach, and not at all on days none of your alarms are set for

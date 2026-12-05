@@ -12,10 +12,12 @@ import androidx.core.app.NotificationCompat
 
 object NotificationHelper {
     const val ALARM_CHANNEL_ID = "locreminder_alarm_channel"
+    const val REMINDER_CHANNEL_ID = "locreminder_reminder_channel"
     const val WATCH_CHANNEL_ID = "locreminder_watch_channel"
     const val FALLBACK_NOTIFICATION_ID = 4202
     const val WATCH_STOPPED_NOTIFICATION_ID = 4204
     const val LOCATION_OFF_NOTIFICATION_ID = 4205
+    const val REMINDER_NOTIFICATION_ID = 4206
 
     fun ensureAlarmChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -37,6 +39,61 @@ object NotificationHelper {
             setBypassDnd(true)
         }
         manager.createNotificationChannel(channel)
+    }
+
+    /**
+     * Channel for standard arrival notifications (non-intrusive alternative to
+     * the full-screen looping alarm). Uses the system's default notification
+     * sound and respects silent / Do Not Disturb settings.
+     */
+    fun ensureReminderChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(REMINDER_CHANNEL_ID) != null) return
+
+        val channel = NotificationChannel(
+            REMINDER_CHANNEL_ID,
+            context.getString(R.string.channel_reminder_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.channel_reminder_description)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            enableVibration(true)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    /**
+     * Posts a standard, dismissible arrival notification instead of launching
+     * the full-screen alarm service.
+     */
+    fun postReminderNotification(context: Context, alarmId: String, label: String) {
+        ensureReminderChannel(context)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            alarmId.hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, REMINDER_CHANNEL_ID)
+            .setContentTitle(context.getString(R.string.reminder_notification_title, label))
+            .setContentText(context.getString(R.string.reminder_notification_body))
+            .setSmallIcon(R.drawable.ic_notification_alarm)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+
+        NotificationManagerCompatShim.notify(context, REMINDER_NOTIFICATION_ID, notification, tag = alarmId)
     }
 
     /**
@@ -166,10 +223,14 @@ object NotificationHelper {
 
 /** Keeps the POST_NOTIFICATIONS permission check in one place. */
 private object NotificationManagerCompatShim {
-    fun notify(context: Context, id: Int, notification: Notification) {
+    fun notify(context: Context, id: Int, notification: Notification, tag: String? = null) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         try {
-            manager.notify(id, notification)
+            if (tag != null) {
+                manager.notify(tag, id, notification)
+            } else {
+                manager.notify(id, notification)
+            }
         } catch (_: SecurityException) {
             // Notification permission revoked; nothing further we can do.
         }

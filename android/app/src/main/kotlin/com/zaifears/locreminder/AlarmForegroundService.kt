@@ -5,7 +5,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
@@ -19,6 +22,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 
 
 /**
@@ -34,6 +38,13 @@ class AlarmForegroundService : Service() {
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    /** Held as Any so API 23-25 ART verification never resolves AudioFocusRequest. */
+    private var audioFocusRequest: Any? = null
+    private var hasAudioFocus = false
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener {
+        // An active destination alarm must keep sounding until the user stops
+        // it, even if another app briefly requests audio focus.
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var autoStopRunnable: Runnable? = null
 
@@ -78,17 +89,9 @@ class AlarmForegroundService : Service() {
             Log.i(TAG, "Already ringing; folding in $label")
             if (label !in ringingLabels) ringingLabels.add(label)
             consumeAlarm(alarmId)
-            startForeground(NOTIFICATION_ID, buildNotification(ringingLabel(), alarmId))
-            // The alarm activity is already visible in this path. Deliver the
-            // updated labels through onNewIntent so the screen names every
-            // destination included in the current alarm.
+            promoteToForeground(ringingLabel(), alarmId)
+            if (!hasAudioFocus) requestAudioFocus()
             launchAlarmActivity(ringingLabel(), alarmId)
-            // The user has only just arrived somewhere new, so give them the
-            // full ten minutes from *this* arrival rather than the first.
-            // Both timers, not just the visible one: the wake lock was taken
-            // out when the first alarm began, so a fold nine minutes in would
-            // otherwise let the CPU sleep a minute later with the alarm
-            // still ringing.
             autoStopRunnable?.let { handler.removeCallbacks(it) }
             scheduleAutoStop()
             acquireWakeLock()
@@ -100,7 +103,14 @@ class AlarmForegroundService : Service() {
         ringingLabels.add(label)
 
         NotificationHelper.ensureAlarmChannel(this)
-        startForeground(NOTIFICATION_ID, buildNotification(ringingLabel(), alarmId))
+        if (!promoteToForeground(ringingLabel(), alarmId)) {
+            isRinging = false
+            ringingLabels.clear()
+            NotificationHelper.postFallbackAlarmNotification(this, label)
+            consumeAlarm(alarmId)
+            stopSelf()
+            return
+        }
         acquireWakeLock()
         // AlarmActivity is opened by the notification's full-screen
         // PendingIntent. Direct background activity launches are restricted
@@ -163,6 +173,7 @@ class AlarmForegroundService : Service() {
             Log.w(TAG, "MediaPlayer already stopped", e)
         }
         mediaPlayer = null
+        abandonAudioFocus()
 
         vibrator?.cancel()
         vibrator = null
@@ -186,6 +197,25 @@ class AlarmForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun promoteToForeground(label: String, alarmId: String): Boolean {
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(label, alarmId),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                } else {
+                    0
+                },
+            )
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start mediaPlayback foreground service", e)
+            false
+        }
+    }
+
     /** Takes the wake lock, replacing any already held so the timeout restarts. */
     private fun acquireWakeLock() {
         wakeLock?.let { if (it.isHeld) it.release() }
@@ -197,6 +227,7 @@ class AlarmForegroundService : Service() {
     }
 
     private fun playAlarmSound() {
+        requestAudioFocus()
         val settings = AlarmSettings(this)
         // resolvePlayableUri already falls back to the system alarm tone if
         // the user's chosen file has become unreadable.
@@ -210,8 +241,71 @@ class AlarmForegroundService : Service() {
         }
     }
 
+    /**
+     * Asks other media apps (music, podcasts, video) to pause while the alarm
+     * rings, using [AudioManager.AUDIOFOCUS_GAIN_TRANSIENT] so they resume
+     * playback automatically once [abandonAudioFocus] is called on dismiss.
+     */
+    private fun requestAudioFocus() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                val result = audioManager.requestAudioFocus(request)
+                hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                audioFocusRequest = if (hasAudioFocus) request else null
+            } else {
+                @Suppress("DEPRECATION")
+                val result = audioManager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_ALARM,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                )
+                hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not request audio focus; ringing anyway", e)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (audioManager != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (hasAudioFocus) {
+                        (audioFocusRequest as? AudioFocusRequest)?.let {
+                            audioManager.abandonAudioFocusRequest(it)
+                        }
+                    }
+                } else if (hasAudioFocus) {
+                    @Suppress("DEPRECATION")
+                    audioManager.abandonAudioFocus(audioFocusListener)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not abandon audio focus", e)
+            }
+        }
+        audioFocusRequest = null
+        hasAudioFocus = false
+    }
+
     private fun startPlayer(uri: android.net.Uri?): Boolean {
         if (uri == null) return false
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val inCall = audioManager?.mode == AudioManager.MODE_IN_CALL ||
+            audioManager?.mode == AudioManager.MODE_IN_COMMUNICATION
+        val volume = if (inCall) 0.25f else 1f
         return try {
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(
@@ -222,7 +316,7 @@ class AlarmForegroundService : Service() {
                 )
                 setDataSource(this@AlarmForegroundService, uri)
                 isLooping = true
-                setVolume(1f, 1f)
+                setVolume(volume, volume)
                 prepare()
                 start()
             }

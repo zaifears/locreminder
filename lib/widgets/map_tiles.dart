@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,6 +26,14 @@ const _styleKey = 'map_style';
 /// sources actually carry.
 const double mapMinZoom = 3;
 const double mapMaxZoom = 19;
+
+/// Map zoom level that frames a [radiusMeters] circle comfortably inside the
+/// visible viewport (from 100 m street level down to 100 km regional view).
+double zoomForRadius(double radiusMeters) {
+  final safeRadius = math.max(100.0, radiusMeters);
+  final raw = 15.5 - math.log(safeRadius / 500.0) / math.ln2;
+  return raw.clamp(mapMinZoom, 16.0);
+}
 
 /// A raster tile source.
 ///
@@ -131,6 +141,11 @@ final TileProvider _tileProvider = NetworkTileProvider(
   cachingProvider: OfflineMaps.cachingProvider,
 );
 
+/// Shared across rebuilds so stream debounce state is not torn down per frame.
+final TileUpdateTransformer _tileDebounce = TileUpdateTransformers.debounce(
+  const Duration(milliseconds: 150),
+);
+
 /// Shared tile layer, so both map screens stay consistent and neither forgets
 /// the attribution, the User-Agent or the retry behaviour.
 Widget buildTileLayer(BuildContext context, {MapStyle style = MapStyle.standard}) {
@@ -141,18 +156,13 @@ Widget buildTileLayer(BuildContext context, {MapStyle style = MapStyle.standard}
     userAgentPackageName: _userAgentPackageName,
     tileProvider: _tileProvider,
     maxNativeZoom: style.maxNativeZoom,
-    // Debounce updates during fast panning or zooming so intermediate
-    // tiles that the user immediately flies past are not requested.
-    tileUpdateTransformer: TileUpdateTransformers.debounce(
-      const Duration(milliseconds: 150),
-    ),
-    // Without this a tile that failed stays failed for the lifetime of the
-    // map, even once the network is back. Evicting it means panning away and
-    // back is enough to trigger a fresh attempt.
+    // Keep recently panned tiles in memory without pre-fetching an extra
+    // off-screen ring on every drag over mobile data / donated OSM servers.
+    panBuffer: 0,
+    keepBuffer: 2,
+    reset: OfflineMaps.refresh,
+    tileUpdateTransformer: _tileDebounce,
     evictErrorTileStrategy: EvictErrorTileStrategy.notVisibleRespectMargin,
-    // A failed tile is the app's only evidence that the phone has no working
-    // connection, and the cue to start serving expired tiles from disk
-    // instead of drawing holes.
     errorTileCallback: (_, error, __) => OfflineMaps.reportTileError(error),
   );
 

@@ -41,6 +41,7 @@ class MainActivity : FlutterActivity() {
         // immediately visible in system notification settings during onboarding,
         // before any alarm has rung.
         NotificationHelper.ensureAlarmChannel(this)
+        NotificationHelper.ensureReminderChannel(this)
         NotificationHelper.ensureWatchChannel(this)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
@@ -57,13 +58,46 @@ class MainActivity : FlutterActivity() {
                         ?.filter { it in 1..7 }
                         ?.toSet()
                         ?: emptySet()
+                    val alertMode = when (call.argument<String>("alertMode")) {
+                        AlarmEntry.ALERT_MODE_NOTIFICATION -> AlarmEntry.ALERT_MODE_NOTIFICATION
+                        else -> AlarmEntry.ALERT_MODE_ALARM
+                    }
+                    val activeStartMinute = call.argument<Int>("activeStartMinute")
+                        ?.takeIf { it in 0 until 24 * 60 }
+                    val activeEndMinute = call.argument<Int>("activeEndMinute")
+                        ?.takeIf { it in 0 until 24 * 60 }
+                    val triggerOnEntry = (call.argument<Int>("triggerOnEntry") ?: 1)
+                        .coerceIn(1, 10)
                     if (id == null || lat == null || lng == null || radius == null) {
                         result.error("INVALID_ARGS", "id, latitude, longitude and radius are required", null)
                     } else {
-                        // Always reset arrival tracking for this ID so that creating or
-                        // editing an alarm evaluates arrival fresh with no stale suppression.
-                        ArrivalState(this).forget(id)
-                        AlarmStore(this).save(AlarmEntry(id, label, lat, lng, radius, repeatDays))
+                        val store = AlarmStore(this)
+                        val arrivalState = ArrivalState(this)
+                        val existing = store.getById(id)
+                        val movedOrResized = existing == null ||
+                            existing.latitude != lat ||
+                            existing.longitude != lng ||
+                            existing.radius != radius
+                        if (movedOrResized) {
+                            arrivalState.forget(id)
+                            seedOutsideFromLastKnown(arrivalState, id, lat, lng, radius)
+                        } else if (existing.triggerOnEntry != triggerOnEntry) {
+                            arrivalState.resetEntryCount(id)
+                        }
+                        store.save(
+                            AlarmEntry(
+                                id = id,
+                                label = label,
+                                latitude = lat,
+                                longitude = lng,
+                                radius = radius,
+                                repeatDays = repeatDays,
+                                alertMode = alertMode,
+                                activeStartMinute = activeStartMinute,
+                                activeEndMinute = activeEndMinute,
+                                triggerOnEntry = triggerOnEntry,
+                            ),
+                        )
                         result.success(true)
                     }
                 }
@@ -380,6 +414,7 @@ class MainActivity : FlutterActivity() {
                 )
                 setDataSource(this@MainActivity, uri)
                 isLooping = false
+                setOnCompletionListener { stopPreview() }
                 prepare()
                 start()
             }
@@ -407,6 +442,30 @@ class MainActivity : FlutterActivity() {
     }
 
     // ------------------------------------------------------------- location
+
+    /**
+     * Seeds [ArrivalState.markOutside] immediately when a newly created or
+     * moved alarm is clearly outside the platform's last known fix, so a
+     * time-windowed alarm that enters standby before its window opens already
+     * knows the user started outside the radius.
+     */
+    private fun seedOutsideFromLastKnown(
+        arrivalState: ArrivalState,
+        id: String,
+        targetLat: Double,
+        targetLng: Double,
+        radiusMetres: Double,
+    ) {
+        val fix = lastKnownLocation() ?: return
+        val lat = fix["latitude"] as? Double ?: return
+        val lng = fix["longitude"] as? Double ?: return
+        val accuracy = (fix["accuracy"] as? Double) ?: 500.0
+        val results = FloatArray(1)
+        android.location.Location.distanceBetween(lat, lng, targetLat, targetLng, results)
+        if (results[0].toDouble() - accuracy > radiusMetres) {
+            arrivalState.markOutside(id)
+        }
+    }
 
     /**
      * Most recent fix known to the platform, used to centre the map. Returns

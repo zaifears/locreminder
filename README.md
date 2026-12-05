@@ -52,14 +52,14 @@
 
 | | |
 |---|---|
-| **Latest version** | `v2.1.2`, see [what changed](CHANGELOG.md) |
+| **Latest version** | `v2.2.0`, see [what changed](CHANGELOG.md) |
 | **Works on** | Android 6.0 or newer |
 | **Size** | 53 MB (universal), or about 16-20 MB if you pick a device-matched build (see below) |
 | **Price** | Free. No ads, no accounts, no in-app purchases. |
 | **F-Droid** | [Get LocReminder on F-Droid](https://f-droid.org/packages/com.zaifears.locreminder) — install it through the F-Droid client for updates |
 | **Uptodown** | [Get LocReminder on Uptodown](https://locreminder.en.uptodown.com/android) — install or update via Uptodown |
 
-**What's new in v2.1.2.** Map pins now point exactly at the alarm's location, at every zoom (thanks to everyone who reported it). In the location picker, zooming keeps the pin on the place you chose, and the pin sits in the middle of the map you can see instead of low against the panel. Setup screens are a little simpler too.
+**What's new in v2.2.0.** Custom radii up to 100 km (62.14 mi), a regular notification option per reminder, optional active time-of-day windows and Nth-arrival triggers, automatic pause/resume for background music and podcasts when an alarm rings, and stronger offline GPS survival under Xiaomi and OEM battery savers.
 
 **What v2.0.0 brought.** Added full alarm editing support so you can adjust locations, change radii, notes, or schedules directly without recreating alarms. Fixed deletion confirmation notices appearing stuck behind the bottom sheet, and refined arrival tracking reset on geofence updates. (Suggested by @kiinami).
 

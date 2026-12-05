@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:locreminder/services/offline_maps.dart';
+import 'package:locreminder/widgets/map_tiles.dart';
 
 /// The tile arithmetic behind saving a map area for offline use.
 ///
@@ -68,5 +69,17 @@ void main() {
     );
 
     expect(urls.single, 'https://a.example.org/2/2/1.png');
+  });
+
+  test('zoomForRadius and prefetchZoomsForRadius scale down for large custom radii', () {
+    expect(zoomForRadius(200), 16.0);
+    expect(zoomForRadius(500), 15.5);
+    expect(zoomForRadius(50000), lessThan(10.0));
+    expect(zoomForRadius(100000), greaterThanOrEqualTo(mapMinZoom));
+
+    expect(OfflineMaps.prefetchZoomsForRadius(500), [13, 14, 15, 16]);
+    final wideZooms = OfflineMaps.prefetchZoomsForRadius(50000);
+    expect(wideZooms.first, lessThan(11));
+    expect(wideZooms, contains(15));
   });
 }

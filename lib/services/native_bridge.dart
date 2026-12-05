@@ -23,6 +23,10 @@ class NativeBridge {
       // delete. The native side owns this decision because it is the side
       // still running when the alarm goes off.
       'repeatDays': (alarm.repeatDays.toList()..sort()),
+      'alertMode': alarm.alertMode.name,
+      'activeStartMinute': alarm.activeWindow?.startMinute,
+      'activeEndMinute': alarm.activeWindow?.endMinute,
+      'triggerOnEntry': alarm.triggerOnEntry,
     });
   }
 

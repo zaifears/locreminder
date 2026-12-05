@@ -1,20 +1,30 @@
 package com.zaifears.locreminder
 
+import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.location.LocationRequest
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.Calendar
 
@@ -57,6 +67,7 @@ class LocationWatchService : Service() {
      * [onStarvationCheck] for the case where it silently is not.
      */
     private var lastFixElapsed: Long = 0
+    private var watchStartedElapsed: Long = 0
 
     /**
      * Whether the platform's own fused provider has been given up on for this
@@ -68,6 +79,25 @@ class LocationWatchService : Service() {
 
     private val handler by lazy { Handler(mainLooper) }
     private val starvationCheck = Runnable { onStarvationCheck() }
+    private var fixWakeLock: PowerManager.WakeLock? = null
+    private var activeFixSignal: CancellationSignal? = null
+    private val releaseFixWakeLockRunnable = Runnable { releaseRecoveryWakeLock() }
+    private var systemStateReceiverRegistered = false
+
+    private val systemStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!isWatching || isDormant || isWaitingForWindow) return
+            when (intent?.action) {
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
+                LocationManager.PROVIDERS_CHANGED_ACTION,
+                LocationManager.MODE_CHANGED_ACTION,
+                -> {
+                    requestUpdates(currentIntervalMillis)
+                    WatchdogReceiver.schedule(this@LocationWatchService)
+                }
+            }
+        }
+    }
 
     /**
      * When each alarm was first seen inside its radius by a fix too
@@ -110,10 +140,12 @@ class LocationWatchService : Service() {
         super.onCreate()
         locationManager = getSystemService(LocationManager::class.java)
         NotificationHelper.ensureWatchChannel(this)
+        registerSystemStateReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            WatchdogReceiver.releaseHandoffWakeLock()
             WatchdogReceiver.cancel(this)
             stopWatching()
             return START_NOT_STICKY
@@ -124,17 +156,34 @@ class LocationWatchService : Service() {
         // Every caller that can reach this from the background — the
         // watchdog's tick, the boot receiver — arrives via
         // startForegroundService, which is a promise to the system that this
-        // notification appears within five seconds. Breaking that promise is
-        // not an error code, it is an app kill. So the promise is kept first
-        // and the question of whether there is anything to watch asked
-        // second: an alarm deleted in the moment between the watchdog reading
-        // the store and this running is a race nobody would ever reproduce,
-        // and a crash is a poor way to find out about it.
-        startForeground(NOTIFICATION_ID, buildNotification())
+        // notification appears within five seconds. On Android 14+ (targetSdk
+        // 34+), starting a location foreground service after background
+        // location permission was revoked throws SecurityException, so catch
+        // that cleanly instead of crash-looping.
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                } else {
+                    0
+                },
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Foreground location start denied by system", e)
+            WatchdogReceiver.releaseHandoffWakeLock()
+            NotificationHelper.postWatchStoppedNotification(this)
+            WatchdogReceiver.cancel(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         // Nothing armed means nothing to watch; don't hold a notification for
         // no reason.
         if (AlarmStore(this).loadAll().isEmpty()) {
+            WatchdogReceiver.releaseHandoffWakeLock()
             stopWatching()
             return START_NOT_STICKY
         }
@@ -143,10 +192,35 @@ class LocationWatchService : Service() {
         // alive either way; what the watchdog needs to know is whether fixes
         // are actually arriving, which isReceivingUpdates carries separately.
         isWatching = true
+        val wasAlreadyReceiving = isReceivingUpdates
         applyTodaysSchedule()
 
+        if (intent?.action == ACTION_WATCHDOG_CHECK &&
+            wasAlreadyReceiving &&
+            !isDormant &&
+            !isWaitingForWindow &&
+            isWatching &&
+            isFixStale()
+        ) {
+            recoverFromStall()
+        }
+
         WatchdogReceiver.schedule(this)
+        WatchdogReceiver.releaseHandoffWakeLock()
         return START_STICKY
+    }
+
+    /**
+     * OEM task managers (Xiaomi MIUI/HyperOS, Oppo ColorOS, Vivo OriginOS,
+     * OnePlus) often kill service processes when the user swipes the app card
+     * from Recents. Schedule an immediate 3-second wakeup so watching resumes
+     * instead of going blind for up to 15 minutes.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (AlarmStore(this).loadAll().isNotEmpty()) {
+            WatchdogReceiver.scheduleIn(this, 3_000L)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     /**
@@ -171,33 +245,33 @@ class LocationWatchService : Service() {
      * the receiver's acquisition cycle four times an hour for nothing.
      */
     private fun applyTodaysSchedule() {
-        val weekday = todayIsoWeekday()
-        val todayStr = today()
-        val activeToday = AlarmStore(this).loadAll().filter {
-            it.ringsOn(weekday) && !(it.repeats && arrivalState.hasRungToday(it.id, todayStr))
-        }
-        val ringsToday = activeToday.isNotEmpty()
+        val now = Calendar.getInstance()
+        val nowMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val allEntries = AlarmStore(this).loadAll()
 
-        if (ringsToday) {
-            if (isDormant) {
-                isDormant = false
-                // Yesterday's distance is not today's. Clearing it keeps the
-                // notification from showing a stale number until the first
-                // fix lands.
+        val scheduledToday = allEntries.filter { entry ->
+            val (effWeekday, effDate) = entry.effectiveDay(now)
+            entry.ringsOn(effWeekday) &&
+                !(entry.repeats && arrivalState.hasRungToday(entry.id, effDate))
+        }
+        val activeNow = scheduledToday.filter {
+            it.isApproachingOrWithinWindow(nowMinute)
+        }
+
+        if (activeNow.isNotEmpty()) {
+            val wasStandingDown = isDormant || isWaitingForWindow
+            isDormant = false
+            isWaitingForWindow = false
+            nextWindowLeadDelayMillis = null
+            if (wasStandingDown) {
                 nearestLabel = null
                 nearestDistance = null
             } else {
-                // If the alarm that was previously nearest was disarmed, deleted,
-                // or edited so it no longer rings today, clear its cached label
-                // so the ongoing notification updates immediately.
-                if (nearestLabel != null && activeToday.none { it.label == nearestLabel }) {
+                if (nearestLabel != null && activeNow.none { it.label == nearestLabel }) {
                     nearestLabel = null
                     nearestDistance = null
                 }
                 if (isReceivingUpdates) {
-                    // Already watching, and watching correctly. The armed count
-                    // may have changed, which the notification says when it has
-                    // no distance to show yet; nothing else here has.
                     updateNotification()
                     return
                 }
@@ -206,12 +280,38 @@ class LocationWatchService : Service() {
             return
         }
 
-        if (isDormant) return
+        if (scheduledToday.isNotEmpty()) {
+            val minMinutes = scheduledToday
+                .mapNotNull { it.minutesUntilLeadWindow(nowMinute) }
+                .minOrNull()
+            nextWindowLeadDelayMillis = minMinutes?.let { maxOf(1, it) * 60_000L }
+            if (isWaitingForWindow && !isDormant) {
+                updateNotification()
+                return
+            }
+            Log.i(TAG, "Scheduled today, waiting for active time window; pausing GPS")
+            isDormant = false
+            isWaitingForWindow = true
+            isReceivingUpdates = false
+            nearestLabel = null
+            nearestDistance = null
+            handler.removeCallbacks(starvationCheck)
+            releaseRecoveryWakeLock()
+            runCatching { locationManager.removeUpdates(locationListener) }
+            NotificationHelper.clearLocationOffNotification(this)
+            updateNotification()
+            return
+        }
+
+        nextWindowLeadDelayMillis = null
+        if (isDormant && !isWaitingForWindow) return
 
         Log.i(TAG, "Nothing is scheduled to ring today (or all scheduled alarms have already rung); standing down until it is")
         isDormant = true
+        isWaitingForWindow = false
         isReceivingUpdates = false
         handler.removeCallbacks(starvationCheck)
+        releaseRecoveryWakeLock()
         runCatching { locationManager.removeUpdates(locationListener) }
         NotificationHelper.clearLocationOffNotification(this)
         updateNotification()
@@ -303,6 +403,10 @@ class LocationWatchService : Service() {
             }
 
             currentIntervalMillis = intervalMillis
+            currentWatchIntervalMillis = intervalMillis
+            if (!isReceivingUpdates || watchStartedElapsed == 0L) {
+                watchStartedElapsed = SystemClock.elapsedRealtime()
+            }
             armStarvationCheck()
             if (!isReceivingUpdates) {
                 isReceivingUpdates = true
@@ -335,11 +439,98 @@ class LocationWatchService : Service() {
      * connection — the exact situation this alarm exists for — that is a
      * request for fixes that can never arrive.
      */
+    private fun isPowerSaveMode(): Boolean = isEffectivePowerSaveMode(this)
+
+    private fun isFixStale(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val baseline = maxOf(lastFixElapsed, watchStartedElapsed)
+        if (baseline == 0L) return false
+        val silentFor = now - baseline
+        val threshold = if (isPowerSaveMode()) {
+            maxOf(currentIntervalMillis, MIN_STARVATION_MILLIS)
+        } else {
+            maxOf(currentIntervalMillis * 2, MIN_STARVATION_MILLIS)
+        }
+        return silentFor >= threshold
+    }
+
+    /**
+     * Recovers when the OS or a vendor battery saver (e.g. Xiaomi MIUI/HyperOS)
+     * froze continuous location delivery while the screen was off.
+     *
+     * Holds a short, bounded partial wake lock while forcing raw GPS
+     * registration and an explicit single-shot fix on API 30+, then releases
+     * the wake lock as soon as a fix lands or the timeout expires.
+     */
+    private fun recoverFromStall() {
+        val silentFor = if (lastFixElapsed == 0L) -1L else SystemClock.elapsedRealtime() - lastFixElapsed
+        Log.w(
+            TAG,
+            "Watchdog detected stale location (silent=${silentFor}ms, powerSave=${isPowerSaveMode()}); forcing GPS recovery",
+        )
+        escalatedToRawProviders = true
+        acquireRecoveryWakeLock()
+        requestUpdates(currentIntervalMillis)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val gpsEnabled = runCatching {
+                locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            }.getOrDefault(false)
+            if (gpsEnabled) {
+                try {
+                    activeFixSignal?.cancel()
+                    val signal = CancellationSignal()
+                    activeFixSignal = signal
+                    locationManager.getCurrentLocation(
+                        LocationManager.GPS_PROVIDER,
+                        signal,
+                        mainExecutor,
+                    ) { location ->
+                        if (activeFixSignal === signal) {
+                            activeFixSignal = null
+                        }
+                        if (location != null && isWatching && !isDormant && !isWaitingForWindow) {
+                            onLocation(location)
+                        } else {
+                            releaseRecoveryWakeLock()
+                        }
+                    }
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "Location permission missing during stall recovery", e)
+                    releaseRecoveryWakeLock()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Single-shot GPS recovery failed; relying on re-registered listener", e)
+                }
+            }
+        }
+    }
+
+    private fun acquireRecoveryWakeLock() {
+        handler.removeCallbacks(releaseFixWakeLockRunnable)
+        fixWakeLock?.let { if (it.isHeld) it.release() }
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        fixWakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "locreminder:WatchFixWakeLock",
+        ).apply { acquire(RECOVERY_WAKELOCK_MILLIS) }
+        handler.postDelayed(releaseFixWakeLockRunnable, RECOVERY_WAKELOCK_MILLIS)
+    }
+
+    private fun releaseRecoveryWakeLock() {
+        handler.removeCallbacks(releaseFixWakeLockRunnable)
+        activeFixSignal?.cancel()
+        activeFixSignal = null
+        fixWakeLock?.let { if (it.isHeld) it.release() }
+        fixWakeLock = null
+    }
+
     private fun register(provider: String, intervalMillis: Long) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val forceHighAccuracy = provider == LocationManager.GPS_PROVIDER &&
+                (isPowerSaveMode() || escalatedToRawProviders)
             val request = LocationRequest.Builder(intervalMillis)
                 .setQuality(
-                    if (intervalMillis <= HIGH_ACCURACY_UP_TO_MILLIS) {
+                    if (intervalMillis <= HIGH_ACCURACY_UP_TO_MILLIS || forceHighAccuracy) {
                         LocationRequest.QUALITY_HIGH_ACCURACY
                     } else {
                         LocationRequest.QUALITY_BALANCED_POWER_ACCURACY
@@ -403,33 +594,27 @@ class LocationWatchService : Service() {
      * on a bus with no signal.
      */
     private fun onStarvationCheck() {
-        if (isDormant || !isWatching) return
+        if (isDormant || isWaitingForWindow || !isWatching) return
 
-        val silentFor = SystemClock.elapsedRealtime() - lastFixElapsed
-        if (lastFixElapsed != 0L && silentFor < starvationDeadlineMillis()) {
+        val baseline = maxOf(lastFixElapsed, watchStartedElapsed)
+        val silentFor = SystemClock.elapsedRealtime() - baseline
+        if (baseline != 0L && silentFor < starvationDeadlineMillis()) {
             armStarvationCheck()
             return
         }
 
-        if (!escalatedToRawProviders && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Log.w(TAG, "No fix in ${silentFor}ms; falling back to GPS and network")
-            escalatedToRawProviders = true
-            requestUpdates(currentIntervalMillis)
+        if (!escalatedToRawProviders || isPowerSaveMode()) {
+            recoverFromStall()
             return
         }
 
-        // Already on the raw providers and still nothing. Deliberately *not*
-        // reported as a fault: on the raw providers, prolonged silence is
-        // usually a phone that is simply indoors, and saying "location is off"
-        // to somebody whose location is plainly on would be a lie that also
-        // sends the watchdog into restarting a registration that is working
-        // as well as it can. Logged, and left alone.
         Log.w(TAG, "No fix in ${silentFor}ms on raw providers")
         armStarvationCheck()
     }
 
     private fun onLocation(location: Location) {
         lastFixElapsed = SystemClock.elapsedRealtime()
+        releaseRecoveryWakeLock()
         if (!isReceivingUpdates) {
             isReceivingUpdates = true
             NotificationHelper.clearLocationOffNotification(this)
@@ -445,31 +630,16 @@ class LocationWatchService : Service() {
         arrivalState.forgetAllExcept(liveIds)
         ignoredSince.keys.retainAll(liveIds.toSet())
 
-        // Named for the day of the week, not the date: [today] is the date,
-        // and the two are used a few lines apart.
-        val weekday = todayIsoWeekday()
+        val now = Calendar.getInstance()
+        val nowMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         var closest: Pair<AlarmEntry, Double>? = null
+        val triggeredIds = mutableSetOf<String>()
 
         for (entry in entries) {
             val distance = distanceBetween(location, entry)
+            val (effWeekday, effDate) = entry.effectiveDay(now)
 
             if (distance <= entry.radius) {
-                // A fix far vaguer than the radius cannot actually place the
-                // user inside it — a cell-tower fix can be kilometres out, and
-                // acting on one rings the alarm nowhere near the stop. Wait for
-                // a sharper fix instead; one is normally seconds away, since
-                // proximity has already tightened the polling interval.
-                //
-                // But "normally" fails under an elevated rail viaduct or a
-                // covered platform, where multipath can keep every fix above
-                // the accuracy floor for as long as the phone stays there — a
-                // real arrival reported minutes late, once the phone reaches
-                // open sky again. A run of fixes that all land inside the same
-                // radius for a full minute is not one bad reading, so past
-                // that point the fix is trusted — provided it is merely
-                // imprecise and not a cell-ID-only guess tens of kilometres
-                // wide, which persisting for a minute does nothing to make
-                // trustworthy.
                 val confirmed = canConfirmArrival(location, entry.radius) || run {
                     val since = ignoredSince.getOrPut(entry.id) { SystemClock.elapsedRealtime() }
                     val overdue = SystemClock.elapsedRealtime() - since >= ACCURACY_FALLBACK_MILLIS
@@ -481,28 +651,33 @@ class LocationWatchService : Service() {
                 } else {
                     ignoredSince.remove(entry.id)
 
-                    if (!entry.ringsOn(weekday)) {
-                        // Armed, but not for today. Deliberately checked before
-                        // the suppression test so the alarm is not left needing
-                        // an exit it already made: the user genuinely arrived,
-                        // the schedule simply says not today, and tomorrow's
-                        // arrival should be treated as an arrival.
+                    if (!entry.ringsOn(effWeekday)) {
                         Log.i(TAG, "Inside ${entry.label} but not scheduled today")
                         arrivalState.suppressUntilExit(entry.id)
-                    } else if (entry.repeats && arrivalState.hasRungToday(entry.id, today())) {
-                        // Left the radius and came back the same day. One ring a
-                        // day is what a repeating reminder means.
+                    } else if (!entry.isWithinTimeWindow(nowMinute)) {
+                        Log.i(TAG, "Inside ${entry.label} but outside active time window")
+                        arrivalState.suppressUntilExit(entry.id)
+                    } else if (entry.repeats && arrivalState.hasRungToday(entry.id, effDate)) {
                         Log.i(TAG, "${entry.label} already rang today")
                         arrivalState.suppressUntilExit(entry.id)
                     } else if (arrivalState.shouldSuppress(entry.id)) {
-                        // Arrival means crossing *into* the radius. Being inside
-                        // already the first time this alarm is seen is not an
-                        // arrival, so an alarm set for where you're standing
-                        // doesn't ring at once.
                         Log.i(TAG, "Inside ${entry.label} but not arrived; awaiting exit")
+                    } else if (entry.triggerOnEntry > 1) {
+                        val count = arrivalState.recordEntry(entry.id, effDate)
+                        if (count < entry.triggerOnEntry) {
+                            Log.i(
+                                TAG,
+                                "Entry $count/${entry.triggerOnEntry} for ${entry.label}; awaiting next arrival",
+                            )
+                            arrivalState.suppressUntilExit(entry.id)
+                        } else {
+                            arrivalState.resetEntryCount(entry.id)
+                            triggeredIds.add(entry.id)
+                            triggerAlarm(entry, effDate)
+                        }
                     } else {
-                        triggerAlarm(entry)
-                        return
+                        triggeredIds.add(entry.id)
+                        triggerAlarm(entry, effDate)
                     }
                 }
             } else {
@@ -510,17 +685,23 @@ class LocationWatchService : Service() {
                 arrivalState.markOutside(entry.id)
             }
 
-            if (closest == null || distance < closest.second) {
+            if (entry.id !in triggeredIds && (closest == null || distance < closest.second)) {
                 closest = entry to distance
             }
         }
 
-        closest?.let { (entry, distance) ->
-            nearestLabel = entry.label
-            nearestDistance = distance
-            updateNotification()
+        if (!isWatching || isDormant || isWaitingForWindow) return
+
+        if (closest != null) {
+            nearestLabel = closest.first.label
+            nearestDistance = closest.second
+        } else {
+            nearestLabel = null
+            nearestDistance = null
         }
-        adaptIntervalTo(location, entries, weekday)
+        updateNotification()
+        val remaining = AlarmStore(this).loadAll().filter { it.id !in triggeredIds || it.repeats }
+        adaptIntervalTo(location, remaining, now)
     }
 
     private fun distanceBetween(location: Location, entry: AlarmEntry): Double {
@@ -533,27 +714,6 @@ class LocationWatchService : Service() {
             results,
         )
         return results[0].toDouble()
-    }
-
-    /**
-     * Today as 1 = Monday through 7 = Sunday, matching Dart's
-     * `DateTime.weekday` and so the numbers stored in [AlarmEntry.repeatDays].
-     *
-     * [Calendar.DAY_OF_WEEK] counts from Sunday = 1, which is the same range
-     * meaning different days — storing one and comparing against the other
-     * would arm every alarm one day early.
-     */
-    private fun todayIsoWeekday(): Int =
-        ((Calendar.getInstance().get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1
-
-    /** The local calendar date, as the key for "has this rung today". */
-    private fun today(): String {
-        val cal = Calendar.getInstance()
-        return "%04d-%02d-%02d".format(
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH) + 1,
-            cal.get(Calendar.DAY_OF_MONTH),
-        )
     }
 
     /**
@@ -596,30 +756,31 @@ class LocationWatchService : Service() {
      * distance falls, reaching ten-second fixes for the final approach
      * exactly as before.
      */
-    private fun adaptIntervalTo(location: Location, entries: List<AlarmEntry>, weekday: Int) {
+    private fun adaptIntervalTo(location: Location, entries: List<AlarmEntry>, now: Calendar) {
         val reported = if (location.hasSpeed() && location.speed > 1f) location.speed else 0f
         val planned = maxOf(reported, CRUISE_SPEED_MPS)
-        val todayStr = today()
+        val nowMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
 
         var target = MAX_INTERVAL_MILLIS
         for (entry in entries) {
-            if (!entry.ringsOn(weekday)) continue
-            // An alarm that has already rung today cannot ring again today.
-            // Leaving it in the calculation would pull the polling interval
-            // down to 10 seconds while the user sits at their destination for
-            // the rest of the workday.
-            if (entry.repeats && arrivalState.hasRungToday(entry.id, todayStr)) continue
+            val (effWeekday, effDate) = entry.effectiveDay(now)
+            if (!entry.ringsOn(effWeekday)) continue
+            if (!entry.isApproachingOrWithinWindow(nowMinute)) continue
+            if (entry.repeats && arrivalState.hasRungToday(entry.id, effDate)) continue
 
-            val reach = distanceBetween(location, entry) + entry.radius
+            val distance = distanceBetween(location, entry)
+            // Measure time to cross the *near* arrival perimeter (plus a small
+            // interior margin capped at 500 m) rather than distance + radius,
+            // so custom radii up to 100 km tighten polling as you approach the
+            // boundary instead of staying at 15-minute intervals right outside it.
+            val margin = minOf(entry.radius, 500.0)
+            val reach = if (distance > entry.radius) {
+                (distance - entry.radius) + margin
+            } else {
+                margin
+            }
             var safe = (reach / planned / SAMPLES_BEFORE_ARRIVAL * 1000).toLong()
 
-            // If the user is currently inside the radius and suppressed awaiting
-            // an exit (e.g. setting an alarm for Home while at home), they are
-            // moving away from the stop rather than arriving. Detecting an exit
-            // does not require sub-second GPS accuracy: floor it to 60s so the
-            // phone can sleep at balanced power rather than burning 10s fixes
-            // overnight. Once outside, markOutside clears suppression and approach
-            // intervals tighten as normal.
             if (arrivalState.isSuppressed(entry.id)) {
                 safe = maxOf(safe, SUPPRESSED_EXIT_INTERVAL_MILLIS)
             }
@@ -631,34 +792,36 @@ class LocationWatchService : Service() {
         // acquisition cycle. Left continuous, a target that drifted by a
         // second between fixes would pay that cost on every single one.
         val stepped = INTERVAL_STEPS_MILLIS.lastOrNull { it <= target } ?: NEAR_INTERVAL_MILLIS
-        if (stepped != currentIntervalMillis) requestUpdates(stepped)
+        if (stepped != currentIntervalMillis) {
+            requestUpdates(stepped)
+            WatchdogReceiver.schedule(this)
+        }
     }
 
-    private fun triggerAlarm(entry: AlarmEntry) {
-        Log.i(TAG, "Arrived at ${entry.label}; starting alarm")
-        // We are already a foreground service, so starting the alarm service
-        // from here is always permitted.
-        val alarmIntent = Intent(this, AlarmForegroundService::class.java).apply {
-            action = AlarmForegroundService.ACTION_START
-            putExtra(AlarmForegroundService.EXTRA_ALARM_ID, entry.id)
-            putExtra(AlarmForegroundService.EXTRA_LABEL, entry.label)
-        }
-        try {
-            ContextCompat.startForegroundService(this, alarmIntent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not start AlarmForegroundService; posting fallback notification", e)
-            NotificationHelper.postFallbackAlarmNotification(this, entry.label)
+    private fun triggerAlarm(entry: AlarmEntry, effectiveDate: String) {
+        if (entry.isNotificationOnly) {
+            Log.i(TAG, "Arrived at ${entry.label}; posting standard notification")
+            NotificationHelper.postReminderNotification(this, entry.id, entry.label)
+            if (!entry.repeats) {
+                AlarmStore(this).remove(entry.id)
+            }
+        } else {
+            Log.i(TAG, "Arrived at ${entry.label}; starting alarm")
+            val alarmIntent = Intent(this, AlarmForegroundService::class.java).apply {
+                action = AlarmForegroundService.ACTION_START
+                putExtra(AlarmForegroundService.EXTRA_ALARM_ID, entry.id)
+                putExtra(AlarmForegroundService.EXTRA_LABEL, entry.label)
+            }
+            try {
+                ContextCompat.startForegroundService(this, alarmIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not start AlarmForegroundService; posting fallback notification", e)
+                NotificationHelper.postFallbackAlarmNotification(this, entry.label)
+            }
         }
 
-        // A repeating alarm survives the ring, and the user is standing
-        // inside its radius as it does. Without this it would ring again on
-        // the very next fix, and every fix after that. See
-        // [ArrivalState.suppressUntilExit].
-        //
-        // The day is marked here rather than where it is checked, because
-        // here is the only place we know the alarm actually rang.
         if (entry.repeats) {
-            arrivalState.markRungToday(entry.id, today())
+            arrivalState.markRungToday(entry.id, effectiveDate)
             arrivalState.suppressUntilExit(entry.id)
         }
 
@@ -683,11 +846,42 @@ class LocationWatchService : Service() {
         }
     }
 
+    private fun registerSystemStateReceiver() {
+        if (systemStateReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                systemStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            systemStateReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register system state receiver", e)
+        }
+    }
+
+    private fun unregisterSystemStateReceiver() {
+        if (!systemStateReceiverRegistered) return
+        systemStateReceiverRegistered = false
+        runCatching { unregisterReceiver(systemStateReceiver) }
+    }
+
     private fun stopWatching() {
         isWatching = false
         isReceivingUpdates = false
         isDormant = false
+        isWaitingForWindow = false
+        nextWindowLeadDelayMillis = null
+        watchStartedElapsed = 0
         handler.removeCallbacks(starvationCheck)
+        releaseRecoveryWakeLock()
+        unregisterSystemStateReceiver()
         NotificationHelper.clearLocationOffNotification(this)
         try {
             locationManager.removeUpdates(locationListener)
@@ -707,7 +901,12 @@ class LocationWatchService : Service() {
         isWatching = false
         isReceivingUpdates = false
         isDormant = false
+        isWaitingForWindow = false
+        nextWindowLeadDelayMillis = null
+        watchStartedElapsed = 0
         handler.removeCallbacks(starvationCheck)
+        releaseRecoveryWakeLock()
+        unregisterSystemStateReceiver()
         try {
             locationManager.removeUpdates(locationListener)
         } catch (_: Exception) {
@@ -743,6 +942,10 @@ class LocationWatchService : Service() {
         val label = nearestLabel
         return when {
             isDormant -> getString(R.string.watch_dormant_body)
+            isWaitingForWindow -> {
+                val armedCount = AlarmStore(this).loadAll().size
+                resources.getQuantityString(R.plurals.watch_armed, armedCount, armedCount)
+            }
             !isReceivingUpdates -> getString(R.string.watch_location_off)
             label == null || distance == null -> {
                 val armedCount = AlarmStore(this).loadAll().size
@@ -780,7 +983,7 @@ class LocationWatchService : Service() {
                 getString(
                     when {
                         isDormant -> R.string.watch_title_dormant
-                        isReceivingUpdates -> R.string.watch_title_active
+                        isReceivingUpdates || isWaitingForWindow -> R.string.watch_title_active
                         else -> R.string.watch_title_inactive
                     },
                 ),
@@ -819,7 +1022,12 @@ class LocationWatchService : Service() {
     companion object {
         private const val TAG = "LocationWatchService"
         const val ACTION_STOP = "com.zaifears.locreminder.action.STOP_WATCH"
+        const val ACTION_WATCHDOG_CHECK = "com.zaifears.locreminder.action.WATCHDOG_CHECK"
         private const val NOTIFICATION_ID = 4203
+        private const val RECOVERY_WAKELOCK_MILLIS = 45_000L
+        private const val WATCHDOG_MIN_INTERVAL_MILLIS = 3 * 60 * 1000L
+        private const val WATCHDOG_POWER_SAVE_CAP_MILLIS = 5 * 60 * 1000L
+        private const val WATCHDOG_MAX_INTERVAL_MILLIS = 15 * 60 * 1000L
         private const val FAR_INTERVAL_MILLIS = 120_000L
         private const val NEAR_INTERVAL_MILLIS = 10_000L
         private const val SUPPRESSED_EXIT_INTERVAL_MILLIS = 60_000L
@@ -873,26 +1081,76 @@ class LocationWatchService : Service() {
         // it, and no amount of waiting makes it worth trusting.
         private const val ACCURACY_FALLBACK_CEILING_METRES = 3_000.0
 
+        @Volatile
+        private var currentWatchIntervalMillis: Long = FAR_INTERVAL_MILLIS
+
+        @Volatile
+        private var nextWindowLeadDelayMillis: Long? = null
+
+        fun hasLocationPermission(context: Context): Boolean {
+            val fine = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            return fine || coarse
+        }
+
+        /**
+         * Detects both stock Android Battery Saver and OEM power-saving modes
+         * (specifically Xiaomi MIUI/HyperOS `POWER_SAVE_MODE_OPEN` and Huawei
+         * `SmartModeStatus`), which throttle background GNSS while leaving
+         * [PowerManager.isPowerSaveMode] false.
+         */
+        fun isEffectivePowerSaveMode(context: Context): Boolean {
+            val aosp = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.isPowerSaveMode == true
+            if (aosp) return true
+            val miui = runCatching {
+                Settings.System.getInt(context.contentResolver, "POWER_SAVE_MODE_OPEN", 0) == 1
+            }.getOrDefault(false)
+            if (miui) return true
+            val huawei = runCatching {
+                Settings.System.getInt(context.contentResolver, "SmartModeStatus", 1) == 4
+            }.getOrDefault(false)
+            return huawei
+        }
+
+        /**
+         * How soon the watchdog should next wake the device. Matches the active
+         * polling interval (clamped to 3–15 minutes), wakes right when an
+         * upcoming active time window's 30-minute lead-in opens, and caps at
+         * 5 minutes when system/OEM Battery Saver is on.
+         */
+        fun recommendedWatchdogIntervalMillis(context: Context): Long {
+            if (isDormant) return WATCHDOG_MAX_INTERVAL_MILLIS
+            if (isWaitingForWindow) {
+                val lead = nextWindowLeadDelayMillis ?: WATCHDOG_MAX_INTERVAL_MILLIS
+                return lead.coerceIn(60_000L, WATCHDOG_MAX_INTERVAL_MILLIS)
+            }
+            var interval = currentWatchIntervalMillis.coerceIn(
+                WATCHDOG_MIN_INTERVAL_MILLIS,
+                WATCHDOG_MAX_INTERVAL_MILLIS,
+            )
+            if (isEffectivePowerSaveMode(context)) {
+                interval = minOf(interval, WATCHDOG_POWER_SAVE_CAP_MILLIS)
+            }
+            return interval
+        }
+
         var isWatching: Boolean = false
             private set
 
-        /**
-         * Whether fixes are actually being delivered, as opposed to the
-         * service merely being alive. The two diverge exactly when location is
-         * switched off at the OS level: the service runs, holds its
-         * notification and looks armed, while nothing can ever trigger. Kept
-         * separate so the watchdog can tell that case apart and retry.
-         */
         var isReceivingUpdates: Boolean = false
             private set
 
-        /**
-         * Whether the service is deliberately not asking for fixes because
-         * nothing armed is scheduled to ring today. Distinct from the state
-         * above, which is a fault: this one is the service doing its job by
-         * doing nothing, and restarting it would not be a repair.
-         */
         var isDormant: Boolean = false
+            private set
+
+        var isWaitingForWindow: Boolean = false
             private set
     }
 }

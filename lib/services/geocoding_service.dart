@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/place_result.dart';
@@ -49,8 +51,17 @@ class GeocodingService {
   static const _resultLimit = 15;
   static const _timeout = Duration(seconds: 10);
 
-  DateTime? _lastNominatimRequest;
-  DateTime? _lastPhotonRequest;
+  /// Shared keep-alive client so consecutive autocomplete and reverse-geocode
+  /// calls reuse TLS connections instead of handshaking from scratch each time.
+  static final http.Client _client = IOClient(
+    HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..idleTimeout = const Duration(seconds: 30)
+      ..maxConnectionsPerHost = 2,
+  );
+
+  static DateTime? _nextNominatimSlot;
+  static DateTime? _nextPhotonSlot;
 
   /// Nominatim's policy asks that this identify the app accurately, so the
   /// version comes from the package rather than a literal — the previous one
@@ -61,24 +72,23 @@ class GeocodingService {
       };
 
   Future<void> _throttleNominatim() async {
-    _lastNominatimRequest =
-        await _spaceOut(_lastNominatimRequest, _nominatimMinInterval);
+    final now = DateTime.now();
+    final slot = _nextNominatimSlot != null && _nextNominatimSlot!.isAfter(now)
+        ? _nextNominatimSlot!
+        : now;
+    _nextNominatimSlot = slot.add(_nominatimMinInterval);
+    final wait = slot.difference(now);
+    if (wait > Duration.zero) await Future<void>.delayed(wait);
   }
 
   Future<void> _throttlePhoton() async {
-    _lastPhotonRequest = await _spaceOut(_lastPhotonRequest, _photonMinInterval);
-  }
-
-  /// Waits until [minInterval] has passed since [last], and reports the time
-  /// the caller may consider its request to have started.
-  Future<DateTime> _spaceOut(DateTime? last, Duration minInterval) async {
-    if (last != null) {
-      final elapsed = DateTime.now().difference(last);
-      if (elapsed < minInterval) {
-        await Future<void>.delayed(minInterval - elapsed);
-      }
-    }
-    return DateTime.now();
+    final now = DateTime.now();
+    final slot = _nextPhotonSlot != null && _nextPhotonSlot!.isAfter(now)
+        ? _nextPhotonSlot!
+        : now;
+    _nextPhotonSlot = slot.add(_photonMinInterval);
+    final wait = slot.difference(now);
+    if (wait > Duration.zero) await Future<void>.delayed(wait);
   }
 
   /// Searches for places matching [query]. Never throws — the outcome
@@ -129,7 +139,7 @@ class GeocodingService {
 
     try {
       final response =
-          await http.get(uri, headers: await _headers()).timeout(_timeout);
+          await _client.get(uri, headers: await _headers()).timeout(_timeout);
       if (response.statusCode != 200) return null;
 
       final decoded = jsonDecode(response.body);
@@ -165,7 +175,7 @@ class GeocodingService {
 
     try {
       final response =
-          await http.get(uri, headers: await _headers()).timeout(_timeout);
+          await _client.get(uri, headers: await _headers()).timeout(_timeout);
       if (response.statusCode != 200) return const SearchOutcome.failure();
       final decoded = jsonDecode(response.body) as List<dynamic>;
       return SearchOutcome.success(
@@ -207,7 +217,7 @@ class GeocodingService {
 
     try {
       final response =
-          await http.get(uri, headers: await _headers()).timeout(_timeout);
+          await _client.get(uri, headers: await _headers()).timeout(_timeout);
       if (response.statusCode != 200) return null;
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
       return decoded['display_name'] as String?;

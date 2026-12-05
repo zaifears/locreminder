@@ -100,6 +100,34 @@ class ArrivalState(context: Context) {
         prefs.edit().putString("$KEY_LAST_RUNG_PREFIX$id", today).apply()
     }
 
+    /**
+     * Increments and returns how many times the user has entered [id] on
+     * [effectiveDate]. Resets automatically when the date rolls over so a
+     * visit days or weeks earlier never counts toward today's threshold.
+     */
+    fun recordEntry(id: String, effectiveDate: String): Int {
+        val countKey = "$KEY_ENTRY_COUNT_PREFIX$id"
+        val dateKey = "$KEY_ENTRY_DATE_PREFIX$id"
+        val previous = if (prefs.getString(dateKey, null) != effectiveDate) {
+            0
+        } else {
+            prefs.getInt(countKey, 0)
+        }
+        val next = previous + 1
+        prefs.edit()
+            .putInt(countKey, next)
+            .putString(dateKey, effectiveDate)
+            .apply()
+        return next
+    }
+
+    fun resetEntryCount(id: String) {
+        prefs.edit()
+            .remove("$KEY_ENTRY_COUNT_PREFIX$id")
+            .remove("$KEY_ENTRY_DATE_PREFIX$id")
+            .apply()
+    }
+
     /** Records that the user is outside [id], which clears any suppression. */
     fun markOutside(id: String) {
         val seen = read(KEY_SEEN)
@@ -122,7 +150,11 @@ class ArrivalState(context: Context) {
         val suppressed = read(KEY_SUPPRESSED)
         if (id in seen) write(KEY_SEEN, seen - id)
         if (id in suppressed) write(KEY_SUPPRESSED, suppressed - id)
-        prefs.edit().remove("$KEY_LAST_RUNG_PREFIX$id").apply()
+        prefs.edit()
+            .remove("$KEY_LAST_RUNG_PREFIX$id")
+            .remove("$KEY_ENTRY_COUNT_PREFIX$id")
+            .remove("$KEY_ENTRY_DATE_PREFIX$id")
+            .apply()
     }
 
     /**
@@ -140,9 +172,16 @@ class ArrivalState(context: Context) {
         // The per-alarm "last rang" keys are separate entries rather than a
         // set, so they need sweeping separately or a deleted alarm leaves one
         // behind for good. Harmless individually; unbounded over years of use.
-        val stale = prefs.all.keys.filter {
-            it.startsWith(KEY_LAST_RUNG_PREFIX) &&
-                it.removePrefix(KEY_LAST_RUNG_PREFIX) !in live
+        val stale = prefs.all.keys.filter { key ->
+            when {
+                key.startsWith(KEY_LAST_RUNG_PREFIX) ->
+                    key.removePrefix(KEY_LAST_RUNG_PREFIX) !in live
+                key.startsWith(KEY_ENTRY_COUNT_PREFIX) ->
+                    key.removePrefix(KEY_ENTRY_COUNT_PREFIX) !in live
+                key.startsWith(KEY_ENTRY_DATE_PREFIX) ->
+                    key.removePrefix(KEY_ENTRY_DATE_PREFIX) !in live
+                else -> false
+            }
         }
         if (stale.isNotEmpty()) {
             prefs.edit().apply { stale.forEach { remove(it) } }.apply()
@@ -164,5 +203,7 @@ class ArrivalState(context: Context) {
         const val KEY_SEEN = "seen"
         const val KEY_SUPPRESSED = "suppressed"
         const val KEY_LAST_RUNG_PREFIX = "last_rung_"
+        const val KEY_ENTRY_COUNT_PREFIX = "entry_count_"
+        const val KEY_ENTRY_DATE_PREFIX = "entry_date_"
     }
 }

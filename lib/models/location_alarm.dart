@@ -52,6 +52,101 @@ abstract final class RepeatSchedule {
       a.length == b.length && a.containsAll(b);
 }
 
+/// An optional time-of-day window (in minutes since midnight, 0..1439) during
+/// which an alarm is allowed to trigger. Supports both same-day windows
+/// (e.g. 09:00–17:00) and overnight windows (e.g. 22:00–06:00).
+class ActiveTimeWindow {
+  const ActiveTimeWindow({
+    required this.startMinute,
+    required this.endMinute,
+  });
+
+  final int startMinute;
+  final int endMinute;
+
+  int get startHour => startMinute ~/ 60;
+  int get startMin => startMinute % 60;
+  int get endHour => endMinute ~/ 60;
+  int get endMin => endMinute % 60;
+
+  /// Whether [minuteOfDay] (0..1439) falls inside this window.
+  bool contains(int minuteOfDay) {
+    if (startMinute < endMinute) {
+      return minuteOfDay >= startMinute && minuteOfDay <= endMinute;
+    }
+    return minuteOfDay >= startMinute || minuteOfDay <= endMinute;
+  }
+
+  /// Resolves the ISO weekday (1 = Monday .. 7 = Sunday) that governs [now].
+  /// For overnight windows (e.g. 22:00 to 06:00), times up to [endMinute]
+  /// belong to the previous evening's weekday.
+  int effectiveWeekday(DateTime now) {
+    final minuteOfDay = now.hour * 60 + now.minute;
+    if (startMinute > endMinute && minuteOfDay <= endMinute) {
+      return now.weekday == 1 ? 7 : now.weekday - 1;
+    }
+    return now.weekday;
+  }
+
+  /// Concise 24-hour label, e.g. `16:00 to 19:00`.
+  String format24h() =>
+      '${_fmt(startMinute)} to ${_fmt(endMinute)}';
+
+  static String _fmt(int minute) {
+    final h = (minute ~/ 60).toString().padLeft(2, '0');
+    final m = (minute % 60).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  /// Parses nullable start/end minutes, returning null if either is absent,
+  /// out of range, or equal (which would represent no restriction).
+  static ActiveTimeWindow? tryParse(Object? start, Object? end) {
+    if (start is! num || end is! num) return null;
+    final s = start.toInt();
+    final e = end.toInt();
+    if (s < 0 || s >= 24 * 60 || e < 0 || e >= 24 * 60 || s == e) {
+      return null;
+    }
+    return ActiveTimeWindow(startMinute: s, endMinute: e);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ActiveTimeWindow &&
+      other.startMinute == startMinute &&
+      other.endMinute == endMinute;
+
+  @override
+  int get hashCode => Object.hash(startMinute, endMinute);
+}
+
+/// Formats an arrival ordinal like `1st`, `2nd`, `3rd`, `4th`.
+String formatArrivalOrdinal(int n) {
+  final suffix = switch (n % 100) {
+    11 || 12 || 13 => 'th',
+    _ => switch (n % 10) {
+        1 => 'st',
+        2 => 'nd',
+        3 => 'rd',
+        _ => 'th',
+      },
+  };
+  return '$n$suffix';
+}
+
+/// How an alarm alerts the user on arrival.
+enum AlertMode {
+  /// Full-screen looping alarm on STREAM_ALARM (sounds even on silent/DND).
+  alarm,
+
+  /// Standard dismissible Android notification on the notification channel.
+  notification;
+
+  static AlertMode fromJson(Object? value) {
+    return value == 'notification' ? AlertMode.notification : AlertMode.alarm;
+  }
+}
+
 class LocationAlarm {
   const LocationAlarm({
     required this.id,
@@ -62,6 +157,9 @@ class LocationAlarm {
     required this.isActive,
     required this.createdAt,
     this.repeatDays = RepeatSchedule.once,
+    this.alertMode = AlertMode.alarm,
+    this.activeWindow,
+    this.triggerOnEntry = 1,
   });
 
   final String id;
@@ -79,10 +177,33 @@ class LocationAlarm {
   /// Weekdays this alarm is armed on; see [RepeatSchedule].
   final Set<int> repeatDays;
 
-  bool get repeats => repeatDays.isNotEmpty;
+  /// Whether arrival rings a full-screen alarm or posts a regular notification.
+  final AlertMode alertMode;
 
-  /// How this alarm's schedule reads in the list.
+  /// Optional time-of-day window during which the alarm may trigger.
+  final ActiveTimeWindow? activeWindow;
+
+  /// Which arrival into the zone triggers the alarm (1 = first entry).
+  final int triggerOnEntry;
+
+  bool get repeats => repeatDays.isNotEmpty;
+  bool get isNotificationOnly => alertMode == AlertMode.notification;
+
+  /// How this alarm's repeat days read in the list.
   String get scheduleLabel => RepeatSchedule.describe(repeatDays);
+
+  /// Compact summary of repeat days, active time window, and entry threshold.
+  String get scheduleSummary {
+    final parts = <String>[
+      if (repeats) scheduleLabel,
+      if (activeWindow != null) activeWindow!.format24h(),
+      if (triggerOnEntry > 1) '${formatArrivalOrdinal(triggerOnEntry)} arrival',
+    ];
+    return parts.isEmpty ? '' : parts.join(', ');
+  }
+
+  static int sanitizeTriggerOnEntry(int? value) =>
+      (value ?? 1).clamp(1, 10);
 
   LocationAlarm copyWith({
     String? label,
@@ -91,6 +212,10 @@ class LocationAlarm {
     double? radiusMeters,
     bool? isActive,
     Set<int>? repeatDays,
+    AlertMode? alertMode,
+    ActiveTimeWindow? activeWindow,
+    bool clearActiveWindow = false,
+    int? triggerOnEntry,
   }) {
     return LocationAlarm(
       id: id,
@@ -101,6 +226,9 @@ class LocationAlarm {
       isActive: isActive ?? this.isActive,
       createdAt: createdAt,
       repeatDays: repeatDays ?? this.repeatDays,
+      alertMode: alertMode ?? this.alertMode,
+      activeWindow: clearActiveWindow ? null : (activeWindow ?? this.activeWindow),
+      triggerOnEntry: triggerOnEntry ?? this.triggerOnEntry,
     );
   }
 
@@ -115,6 +243,12 @@ class LocationAlarm {
         // Sorted so an unchanged alarm serialises identically every time,
         // which keeps a rewrite of the list from looking like an edit.
         'repeatDays': (repeatDays.toList()..sort()),
+        'alertMode': alertMode.name,
+        if (activeWindow != null) ...{
+          'activeStartMinute': activeWindow!.startMinute,
+          'activeEndMinute': activeWindow!.endMinute,
+        },
+        if (triggerOnEntry > 1) 'triggerOnEntry': triggerOnEntry,
       };
 
   factory LocationAlarm.fromJson(Map<String, dynamic> json) => LocationAlarm(
@@ -130,6 +264,14 @@ class LocationAlarm {
         repeatDays: RepeatSchedule.sanitize(
           (json['repeatDays'] as List<dynamic>? ?? const [])
               .map((d) => (d as num).toInt()),
+        ),
+        alertMode: AlertMode.fromJson(json['alertMode']),
+        activeWindow: ActiveTimeWindow.tryParse(
+          json['activeStartMinute'],
+          json['activeEndMinute'],
+        ),
+        triggerOnEntry: sanitizeTriggerOnEntry(
+          (json['triggerOnEntry'] as num?)?.toInt(),
         ),
       );
 }

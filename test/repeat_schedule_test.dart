@@ -114,5 +114,96 @@ void main() {
       expect(updated.id, 'abc123');
       expect(updated.isActive, isTrue);
     });
+
+    test('clears activeWindow when clearActiveWindow is true', () {
+      final withWindow = _alarm().copyWith(
+        activeWindow: const ActiveTimeWindow(startMinute: 960, endMinute: 1140),
+      );
+      expect(withWindow.activeWindow, isNotNull);
+      final cleared = withWindow.copyWith(clearActiveWindow: true);
+      expect(cleared.activeWindow, isNull);
+    });
+  });
+
+  group('ActiveTimeWindow', () {
+    test('checks same-day windows inclusively', () {
+      const w = ActiveTimeWindow(startMinute: 16 * 60, endMinute: 19 * 60);
+      expect(w.format24h(), '16:00 to 19:00');
+      expect(w.contains(15 * 60 + 59), isFalse);
+      expect(w.contains(16 * 60), isTrue);
+      expect(w.contains(17 * 60 + 30), isTrue);
+      expect(w.contains(19 * 60), isTrue);
+      expect(w.contains(19 * 60 + 1), isFalse);
+    });
+
+    test('checks overnight windows across midnight and rolls weekday back before endMinute', () {
+      const w = ActiveTimeWindow(startMinute: 22 * 60, endMinute: 6 * 60);
+      expect(w.format24h(), '22:00 to 06:00');
+      expect(w.contains(21 * 60 + 59), isFalse);
+      expect(w.contains(22 * 60), isTrue);
+      expect(w.contains(0), isTrue);
+      expect(w.contains(5 * 60 + 59), isTrue);
+      expect(w.contains(6 * 60), isTrue);
+      expect(w.contains(6 * 60 + 1), isFalse);
+
+      // 2026-12-04 is Friday (5); 2026-12-05 is Saturday (6); 2026-12-07 is Monday (1).
+      expect(w.effectiveWeekday(DateTime(2026, 12, 4, 23, 0)), 5);
+      expect(w.effectiveWeekday(DateTime(2026, 12, 5, 1, 30)), 5);
+      expect(w.effectiveWeekday(DateTime(2026, 12, 4, 5, 0)), 4);
+      expect(w.effectiveWeekday(DateTime(2026, 12, 7, 2, 0)), 7);
+    });
+
+    test('tryParse rejects equal, null, or out-of-range values', () {
+      expect(ActiveTimeWindow.tryParse(null, 600), isNull);
+      expect(ActiveTimeWindow.tryParse(600, 600), isNull);
+      expect(ActiveTimeWindow.tryParse(-1, 600), isNull);
+      expect(ActiveTimeWindow.tryParse(600, 1440), isNull);
+      expect(
+        ActiveTimeWindow.tryParse(960, 1140),
+        const ActiveTimeWindow(startMinute: 960, endMinute: 1140),
+      );
+    });
+  });
+
+  group('AlertMode, triggerOnEntry, and scheduleSummary', () {
+    test('round-trips alertMode, activeWindow, and triggerOnEntry in JSON', () {
+      final original = _alarm(repeatDays: RepeatSchedule.weekdays).copyWith(
+        alertMode: AlertMode.notification,
+        activeWindow: const ActiveTimeWindow(startMinute: 960, endMinute: 1140),
+        triggerOnEntry: 2,
+      );
+      final restored = LocationAlarm.fromJson(original.toJson());
+      expect(restored.alertMode, AlertMode.notification);
+      expect(restored.isNotificationOnly, isTrue);
+      expect(restored.activeWindow, const ActiveTimeWindow(startMinute: 960, endMinute: 1140));
+      expect(restored.triggerOnEntry, 2);
+      expect(restored.scheduleSummary, 'Weekdays, 16:00 to 19:00, 2nd arrival');
+    });
+
+    test('legacy JSON defaults to alarm mode, any time, and 1st arrival', () {
+      final legacy = {
+        'id': 'legacy2',
+        'label': 'Station',
+        'latitude': 23.8103,
+        'longitude': 90.4125,
+        'radiusMeters': 500.0,
+        'isActive': true,
+        'createdAt': '2026-01-01T08:30:00.000Z',
+      };
+      final restored = LocationAlarm.fromJson(legacy);
+      expect(restored.alertMode, AlertMode.alarm);
+      expect(restored.isNotificationOnly, isFalse);
+      expect(restored.activeWindow, isNull);
+      expect(restored.triggerOnEntry, 1);
+      expect(restored.scheduleSummary, isEmpty);
+    });
+
+    test('formatArrivalOrdinal handles 1st, 2nd, 3rd, 4th, 11th', () {
+      expect(formatArrivalOrdinal(1), '1st');
+      expect(formatArrivalOrdinal(2), '2nd');
+      expect(formatArrivalOrdinal(3), '3rd');
+      expect(formatArrivalOrdinal(4), '4th');
+      expect(formatArrivalOrdinal(11), '11th');
+    });
   });
 }

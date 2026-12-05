@@ -3,6 +3,19 @@
 All notable changes to LocReminder are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] - 2026-12-05
+
+### Added
+- **Custom radius up to 100 km (62.14 mi).** Tap the radius value in the location picker to enter any distance from 100 m to 100 km (up to 2 decimal places). Map zoom and background polling intervals now scale cleanly to the perimeter of large circles. (#15)
+- **Regular notification mode.** Choose between a full-screen looping alarm and a standard notification per reminder. (#16)
+- **Active time-of-day window & Nth arrival trigger.** Optionally limit a reminder to specific hours (including overnight windows) or trigger only on your 2nd–5th arrival in an area. Both are off by default. (#19)
+- **Pause and resume background media.** Music, podcasts, and videos now pause automatically while an alarm rings and resume once you dismiss it. (#18)
+
+### Fixed
+- **Offline background freezes under Xiaomi / OEM Battery Saver.** Detects MIUI/HyperOS Battery Saver (`POWER_SAVE_MODE_OPEN`), bridges watchdog wakeups with a short wake lock, forces high-accuracy raw GPS single-shot recovery when fixes go stale, and recovers within seconds if swiped from Recents. (#17)
+- **Android 14+ foreground service safety.** Explicitly passes typed foreground service flags and handles background permission revocations cleanly instead of crashing.
+- **Smoother, lighter OpenStreetMap rendering.** Eliminated map rebuilds while dragging the alarm sheet, wired instant offline cache fallback, extended prefetched tile freshness to 30 days, reused keep-alive HTTP connections for search, and freed map bitmap memory when backgrounded.
+
 ## [2.1.2] - 2026-11-18
 
 ### Fixed

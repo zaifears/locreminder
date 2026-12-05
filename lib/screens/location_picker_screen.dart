@@ -13,8 +13,10 @@ import '../services/geocoding_service.dart';
 import '../services/offline_maps.dart';
 import '../services/radius_advice.dart';
 import '../services/unit_controller.dart';
+import '../widgets/custom_radius_dialog.dart';
 import '../widgets/map_pin.dart';
 import '../widgets/map_tiles.dart';
+import '../widgets/schedule_sheet.dart';
 
 class PickedLocation {
   const PickedLocation({
@@ -23,6 +25,9 @@ class PickedLocation {
     required this.longitude,
     required this.radiusMeters,
     required this.repeatDays,
+    this.alertMode = AlertMode.alarm,
+    this.activeWindow,
+    this.triggerOnEntry = 1,
   });
 
   final String label;
@@ -32,6 +37,15 @@ class PickedLocation {
 
   /// Weekdays the alarm is armed on; empty means once. See [RepeatSchedule].
   final Set<int> repeatDays;
+
+  /// Full-screen alarm or regular notification.
+  final AlertMode alertMode;
+
+  /// Optional time-of-day window during which arrival triggers.
+  final ActiveTimeWindow? activeWindow;
+
+  /// Which arrival into the zone triggers the alarm (1 = first entry).
+  final int triggerOnEntry;
 }
 
 /// Full-screen destination picker: search by name, or drag the map under a
@@ -99,6 +113,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   final _labelController = TextEditingController();
 
   Set<int> _repeatDays = RepeatSchedule.once;
+  AlertMode _alertMode = AlertMode.alarm;
+  ActiveTimeWindow? _activeWindow;
+  int _triggerOnEntry = 1;
   MapStyle _mapStyle = MapStyle.standard;
 
   late LatLng _center = widget.initialCenter;
@@ -132,6 +149,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   String? _address;
   bool _resolvingAddress = false;
   Timer? _addressDebounce;
+  int _addressSeq = 0;
 
   late double _radius = _initialRadius();
   String? _chosenName;
@@ -163,6 +181,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _labelController.text = alarm.label;
       _radius = alarm.radiusMeters;
       _repeatDays = alarm.repeatDays;
+      _alertMode = alarm.alertMode;
+      _activeWindow = alarm.activeWindow;
+      _triggerOnEntry = alarm.triggerOnEntry;
       _chosenName = alarm.label;
     }
     _resolveAddress();
@@ -280,12 +301,15 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
 
   void _selectResult(PlaceResult place) {
     _searchFocus.unfocus();
+    _addressDebounce?.cancel();
+    _addressSeq++;
     final target = LatLng(place.latitude, place.longitude);
-    _mapController.move(target, 16);
+    _mapController.move(target, zoomForRadius(_radius));
     setState(() {
       _center = target;
       _chosenName = place.shortName;
       _address = place.displayName;
+      _resolvingAddress = false;
       _showResults = false;
       _searchController.text = place.shortName;
     });
@@ -300,7 +324,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   /// be, which is the whole point of typing one.
   void _selectCoordinate(LatLng target) {
     _searchFocus.unfocus();
-    _mapController.move(target, 16);
+    _mapController.move(target, zoomForRadius(_radius));
     setState(() {
       _center = target;
       _chosenName = null;
@@ -431,9 +455,18 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   /// every single time the map is nudged. Showing the coordinates straight
   /// away is both faster and truer.
   Future<void> _resolveAddress() async {
+    final seq = ++_addressSeq;
+    if (OfflineMaps.offline.value) {
+      if (!mounted) return;
+      setState(() {
+        _address = null;
+        _resolvingAddress = false;
+      });
+      return;
+    }
     setState(() => _resolvingAddress = true);
     final address = await _geocoder.reverse(_center.latitude, _center.longitude);
-    if (!mounted) return;
+    if (!mounted || seq != _addressSeq) return;
     if (address != null && OfflineMaps.offline.value) {
       OfflineMaps.markOnline();
     }
@@ -472,6 +505,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         longitude: _center.longitude,
         radiusMeters: _radius,
         repeatDays: _repeatDays,
+        alertMode: _alertMode,
+        activeWindow: _activeWindow,
+        triggerOnEntry: _triggerOnEntry,
       ),
     );
   }
@@ -500,8 +536,10 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   child: FlutterMap(
                     mapController: _mapController,
                     options: MapOptions(
-                      initialCenter: widget.initialCenter,
-                      initialZoom: 15,
+                      initialCenter: _center,
+                      initialZoom: widget.editingAlarm != null
+                          ? zoomForRadius(widget.editingAlarm!.radiusMeters)
+                          : 15,
                       // See [mapMinZoom]: unbounded zoom is what lets a fast
                       // pinch put a non-finite value into the camera.
                       minZoom: mapMinZoom,
@@ -785,17 +823,13 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
 
   Widget _buildBottomPanel(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final customAboveSlider = _radius > sliderMaxRadiusMeters;
     return Material(
       elevation: 12,
       color: scheme.surface,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       child: SafeArea(
         top: false,
-        // Scrollable because this panel is no longer a fixed height: the task
-        // field and the repeat row added roughly 140px, and with the keyboard
-        // up on a short screen there is not always that much left. Scrolling
-        // is the difference between a cramped panel and a RenderFlex overflow
-        // across the one control the user came here to press.
         child: SingleChildScrollView(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
@@ -830,54 +864,123 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   controller: _labelController,
                   textCapitalization: TextCapitalization.sentences,
                   textInputAction: TextInputAction.done,
-                  // Long enough for a real errand, short enough to stay one
-                  // line on the alarm screen and in the notification.
                   maxLength: 60,
                   decoration: InputDecoration(
                     labelText: 'Remind me to',
-                    // The place name, so leaving it blank is visibly a
-                    // choice with a known result rather than a gap.
                     hintText: _resolvingAddress ? 'Buy medicine…' : _placeName,
                     prefixIcon: const Icon(Icons.edit_note),
                     counterText: '',
                     isDense: true,
                   ),
                 ),
-                const SizedBox(height: 10),
-                _buildRepeatRow(context),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
+                _buildScheduleRow(context),
+                _buildAlertModeRow(context),
+                const SizedBox(height: 4),
                 ValueListenableBuilder<DistanceUnit>(
                   valueListenable: LocReminderApp.unitOf(context),
-                  builder: (context, unit, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            'Remind me within',
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                          const Spacer(),
-                          Text(
-                            formatRadiusWithUnit(_radius, unit),
-                            style:
-                                Theme.of(context).textTheme.titleMedium?.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                      color: scheme.primary,
+                  builder: (context, unit, _) {
+                    final formattedRadius = formatRadiusWithUnit(_radius, unit);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Remind me within',
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
+                            ),
+                            Semantics(
+                              button: true,
+                              label: 'Custom radius, currently $formattedRadius',
+                              excludeSemantics: true,
+                              child: Tooltip(
+                                message: 'Tap to enter a custom radius',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () => _pickCustomRadius(unit),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 48,
+                                      minHeight: 48,
                                     ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            formattedRadius,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleMedium
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                  color: scheme.primary,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.edit_outlined,
+                                            size: 16,
+                                            color: scheme.primary,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (customAboveSlider)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Custom distance set above slider range.',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(color: scheme.onSurfaceVariant),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    setState(() => _radius = sliderMaxRadiusMeters);
+                                    _mapController.move(
+                                      _center,
+                                      zoomForRadius(sliderMaxRadiusMeters),
+                                    );
+                                  },
+                                  child: const Text('Use slider'),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          Slider(
+                            value: _radius.clamp(
+                              minAlarmRadiusMeters,
+                              sliderMaxRadiusMeters,
+                            ),
+                            min: minAlarmRadiusMeters,
+                            max: sliderMaxRadiusMeters,
+                            divisions: 29,
+                            onChanged: (value) => setState(() => _radius = value),
                           ),
-                        ],
-                      ),
-                      Slider(
-                        value: _radius,
-                        min: 100,
-                        max: 3000,
-                        divisions: 29,
-                        onChanged: (value) => setState(() => _radius = value),
-                      ),
-                      _buildSpeedNote(context, unit),
-                    ],
-                  ),
+                        _buildSpeedNote(context, unit),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 4),
                 SizedBox(
@@ -900,40 +1003,123 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
-  /// One compact row rather than a grid of chips, because the panel already
-  /// competes with the map for the screen and most alarms are still one-shot.
-  Widget _buildRepeatRow(BuildContext context) {
+  Widget _buildScheduleRow(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final summary = formatLocalizedSchedule(
+      context,
+      repeatDays: _repeatDays,
+      activeWindow: _activeWindow,
+      triggerOnEntry: _triggerOnEntry,
+      includeOnceWhenDefault: true,
+    );
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: _pickRepeat,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-        child: Row(
-          children: [
-            Icon(Icons.repeat, size: 20, color: scheme.primary),
-            const SizedBox(width: 12),
-            Text('Repeat', style: Theme.of(context).textTheme.bodyMedium),
-            const Spacer(),
-            Text(
-              RepeatSchedule.describe(_repeatDays),
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-            ),
-            Icon(Icons.chevron_right, size: 20, color: scheme.onSurfaceVariant),
-          ],
+      onTap: _pickSchedule,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              Icon(Icons.schedule, size: 20, color: scheme.primary),
+              const SizedBox(width: 12),
+              Text('Schedule', style: Theme.of(context).textTheme.bodyMedium),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  summary,
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 20, color: scheme.onSurfaceVariant),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Future<void> _pickRepeat() async {
+  Widget _buildAlertModeRow(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isNotify = _alertMode == AlertMode.notification;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: _pickAlertMode,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              Icon(
+                isNotify ? Icons.notifications_outlined : Icons.alarm,
+                size: 20,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 12),
+              Text('Alert', style: Theme.of(context).textTheme.bodyMedium),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  isNotify ? 'Notification only' : 'Full-screen alarm',
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 20, color: scheme.onSurfaceVariant),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickSchedule() async {
     _searchFocus.unfocus();
-    final picked = await showRepeatSheet(context, _repeatDays);
+    final picked = await showScheduleSheet(
+      context,
+      ScheduleSelection(
+        repeatDays: _repeatDays,
+        activeWindow: _activeWindow,
+        triggerOnEntry: _triggerOnEntry,
+      ),
+    );
     if (picked == null || !mounted) return;
-    setState(() => _repeatDays = picked);
+    setState(() {
+      _repeatDays = picked.repeatDays;
+      _activeWindow = picked.activeWindow;
+      _triggerOnEntry = picked.triggerOnEntry;
+    });
+  }
+
+  Future<void> _pickAlertMode() async {
+    _searchFocus.unfocus();
+    final picked = await showAlertModeSheet(context, _alertMode);
+    if (picked == null || !mounted) return;
+    setState(() => _alertMode = picked);
+  }
+
+  Future<void> _pickCustomRadius(DistanceUnit unit) async {
+    _searchFocus.unfocus();
+    final picked = await showCustomRadiusDialog(
+      context,
+      currentMeters: _radius,
+      unit: unit,
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _radius = picked);
+    _mapController.move(_center, zoomForRadius(picked));
   }
 }
 
@@ -987,7 +1173,7 @@ enum _PickerSlot { map, search, results, attribution, panel }
 class _PickerLayout extends MultiChildLayoutDelegate {
   /// The bottom panel's top corner radius: the map must reach this far under
   /// the panel so it, and not blank background, shows behind the corners.
-  static const double _panelCorner = 24;
+  static const double _panelCorner = 28;
 
   @override
   void performLayout(Size size) {
@@ -1047,121 +1233,6 @@ class _RadiusCircle extends StatelessWidget {
           borderStrokeWidth: 2,
         ),
       ],
-    );
-  }
-}
-
-/// Asks how often the alarm should ring, returning the weekdays it is armed
-/// on — or null if the user backed out. See [RepeatSchedule] for the encoding.
-Future<Set<int>?> showRepeatSheet(BuildContext context, Set<int> current) {
-  return showModalBottomSheet<Set<int>>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (context) => _RepeatSheet(initial: current),
-  );
-}
-
-class _RepeatSheet extends StatefulWidget {
-  const _RepeatSheet({required this.initial});
-
-  final Set<int> initial;
-
-  @override
-  State<_RepeatSheet> createState() => _RepeatSheetState();
-}
-
-class _RepeatSheetState extends State<_RepeatSheet> {
-  // Final because it is only ever mutated in place, never reassigned. The
-  // copy matters though: mutating widget.initial directly would edit the
-  // caller's set, so backing out of the sheet would still have changed it.
-  late final Set<int> _days = widget.initial.toSet();
-
-  void _toggle(int day) {
-    setState(() {
-      if (!_days.remove(day)) _days.add(day);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final isOnce = _days.isEmpty;
-    final isDaily = RepeatSchedule.setEquals(_days, RepeatSchedule.daily);
-
-    return SafeArea(
-      // Seven chips wrap to two rows at large system text sizes, and the
-      // explanation above them grows too. Scrollable so the "Set to …" button
-      // stays reachable on a short screen instead of being pushed off it.
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Repeat', style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 4),
-              Text(
-                'A repeating alarm rings once each day it is set for, and stays '
-                'armed afterwards. A one-off deletes itself once it has rung.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-              ),
-              const SizedBox(height: 8),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.looks_one_outlined, color: scheme.primary),
-                title: const Text('Once'),
-                trailing: isOnce ? Icon(Icons.check, color: scheme.primary) : null,
-                onTap: () => Navigator.of(context).pop(RepeatSchedule.once),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.today_outlined, color: scheme.primary),
-                title: const Text('Every day'),
-                trailing: isDaily ? Icon(Icons.check, color: scheme.primary) : null,
-                onTap: () => Navigator.of(context).pop(RepeatSchedule.daily),
-              ),
-              const Divider(height: 24),
-              Text(
-                'Or pick the days',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-              const SizedBox(height: 10),
-              // Wrap rather than Row: seven chips do not fit across a narrow
-              // phone at a large font scale, and this is exactly the screen
-              // where the system text size is likely to be turned up.
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var day = 1; day <= 7; day++)
-                    FilterChip(
-                      label: Text(RepeatSchedule.shortName(day)),
-                      selected: _days.contains(day),
-                      onSelected: (_) => _toggle(day),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => Navigator.of(context).pop(_days),
-                  // Says what the choice actually means, so clearing every chip
-                  // reading as "Once" is visible before it is committed.
-                  child: Text('Set to ${RepeatSchedule.describe(_days)}'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

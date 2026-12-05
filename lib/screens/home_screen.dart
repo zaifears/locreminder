@@ -17,6 +17,7 @@ import '../widgets/app_drawer.dart';
 import '../widgets/map_pin.dart';
 import '../widgets/map_tiles.dart';
 import '../widgets/offline_notice.dart';
+import '../widgets/schedule_sheet.dart';
 import 'location_picker_screen.dart';
 import 'reliability_screen.dart';
 
@@ -59,8 +60,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   MapStyle _mapStyle = MapStyle.standard;
 
   /// How far the alarm sheet is drawn up, as a fraction of screen height.
-  /// Starts at the collapsed size the sheet itself declares.
-  double _sheetExtent = _sheetCollapsed;
+  /// Held as a [ValueNotifier] so dragging the sheet updates only the floating
+  /// map controls without rebuilding [FlutterMap] at 60–120 fps.
+  final ValueNotifier<double> _sheetExtent = ValueNotifier(_sheetCollapsed);
   bool _alarmRinging = false;
 
   /// Keeps the blue dot and the distance on each alarm card moving while the
@@ -85,6 +87,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     _stopTracking();
+    _sheetExtent.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -101,6 +104,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Nothing on screen to follow. The native watch service carries on
       // regardless — it is the thing that actually rings.
       _stopTracking();
+      if (state == AppLifecycleState.paused) {
+        // Release decoded RGBA map tiles while backgrounded so low-RAM phones
+        // are less likely to evict our background watch process.
+        PaintingBinding.instance.imageCache.clear();
+      }
     }
   }
 
@@ -318,6 +326,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       isActive: true,
       createdAt: DateTime.now(),
       repeatDays: picked.repeatDays,
+      alertMode: picked.alertMode,
+      activeWindow: picked.activeWindow,
+      triggerOnEntry: picked.triggerOnEntry,
     );
 
     final registered = await _register(alarm);
@@ -327,41 +338,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _repository.saveAll(_alarms);
     await _syncLocationWatch();
     unawaited(_saveOfflineArea(alarm));
-    _moveToVisibleCentre(LatLng(alarm.latitude, alarm.longitude), 14);
+    _moveToVisibleCentre(
+      LatLng(alarm.latitude, alarm.longitude),
+      zoomForRadius(alarm.radiusMeters),
+    );
     if (!mounted) return;
 
-    // Arrival means crossing into the radius, so an alarm set for somewhere
-    // you are already standing stays silent until you leave and come back.
-    // Say so rather than letting it look broken.
     final here = _userLocation;
     final alreadyInside = here != null &&
         const Distance()(here, LatLng(alarm.latitude, alarm.longitude)) <=
             alarm.radiusMeters;
 
-    final schedule = alarm.repeats ? ' · ${alarm.scheduleLabel}' : '';
+    final scheduleText = formatLocalizedSchedule(
+      context,
+      repeatDays: alarm.repeatDays,
+      activeWindow: alarm.activeWindow,
+      triggerOnEntry: alarm.triggerOnEntry,
+    );
+    final suffix = scheduleText.isNotEmpty ? ' ($scheduleText)' : '';
     _notify(
       alreadyInside
           ? "Alarm set — but you're already inside this area, so it will ring "
               'when you leave and come back.'
-          : 'Alarm set for ${alarm.label}$schedule',
+          : 'Alarm set for ${alarm.label}$suffix',
       seconds: alreadyInside ? 5 : 3,
     );
   }
 
-  /// Puts the map around a new alarm on the phone while there is still a
-  /// connection to fetch it with.
-  ///
-  /// Deliberately unawaited and deliberately silent. The alarm is armed and
-  /// working before this starts and stays that way if it fails; what it buys
-  /// is the map still drawing around the stop later, in the signal hole where
-  /// nobody can go and fetch it. The moment an alarm is set is the right
-  /// moment to do it, because setting one nearly always follows a search,
-  /// which needed a connection anyway.
   Future<void> _saveOfflineArea(LocationAlarm alarm) async {
     if (!await OfflineMaps.prefetchEnabled()) return;
     await OfflineMaps.saveArea(
       latitude: alarm.latitude,
       longitude: alarm.longitude,
+      radiusMetres: alarm.radiusMeters,
       urlTemplate: _mapStyle.urlTemplate,
     );
   }
@@ -451,6 +460,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       longitude: picked.longitude,
       radiusMeters: picked.radiusMeters,
       repeatDays: picked.repeatDays,
+      alertMode: picked.alertMode,
+      activeWindow: picked.activeWindow,
+      clearActiveWindow: picked.activeWindow == null,
+      triggerOnEntry: picked.triggerOnEntry,
     );
 
     // Nothing changed — no work to do.
@@ -458,6 +471,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         updated.latitude == alarm.latitude &&
         updated.longitude == alarm.longitude &&
         updated.radiusMeters == alarm.radiusMeters &&
+        updated.alertMode == alarm.alertMode &&
+        updated.activeWindow == alarm.activeWindow &&
+        updated.triggerOnEntry == alarm.triggerOnEntry &&
         updated.repeatDays.length == alarm.repeatDays.length &&
         updated.repeatDays.containsAll(alarm.repeatDays)) {
       return;
@@ -476,13 +492,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _repository.saveAll(_alarms);
     await _syncLocationWatch();
 
-    // Re-fetch offline map tiles when the location moved.
+    // Re-fetch offline map tiles when the location or radius changed.
     if (updated.latitude != alarm.latitude ||
-        updated.longitude != alarm.longitude) {
+        updated.longitude != alarm.longitude ||
+        updated.radiusMeters != alarm.radiusMeters) {
       unawaited(_saveOfflineArea(updated));
     }
 
-    _moveToVisibleCentre(LatLng(updated.latitude, updated.longitude), 14);
+    _moveToVisibleCentre(
+      LatLng(updated.latitude, updated.longitude),
+      zoomForRadius(updated.radiusMeters),
+    );
     if (!mounted) return;
 
     final here = _userLocation;
@@ -491,12 +511,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         const Distance()(here, LatLng(updated.latitude, updated.longitude)) <=
             updated.radiusMeters;
 
-    final schedule = updated.repeats ? ' · ${updated.scheduleLabel}' : '';
+    final scheduleText = formatLocalizedSchedule(
+      context,
+      repeatDays: updated.repeatDays,
+      activeWindow: updated.activeWindow,
+      triggerOnEntry: updated.triggerOnEntry,
+    );
+    final suffix = scheduleText.isNotEmpty ? ' ($scheduleText)' : '';
     _notify(
       alreadyInside
           ? "Alarm updated — but you're already inside this area, so it will ring "
               'when you leave and come back.'
-          : 'Updated ${updated.label}$schedule',
+          : 'Updated ${updated.label}$suffix',
       seconds: alreadyInside ? 5 : 3,
     );
   }
@@ -517,14 +543,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _syncLocationWatch();
   }
 
-  bool get _mapControlsHidden => _sheetExtent > _controlsFadeAt;
-
-  /// Keeps the buttons sitting just clear of the sheet's top edge while it is
-  /// near its resting size, so they track the drag instead of jumping once.
-  double _mapControlsBottomInset(BuildContext context) {
+  double _mapControlsBottomInset(BuildContext context, double extent) {
     final height = MediaQuery.of(context).size.height;
-    final extent = _sheetExtent.clamp(_sheetCollapsed, _controlsFadeAt);
-    return height * extent + 12;
+    final clamped = extent.clamp(_sheetCollapsed, _controlsFadeAt);
+    return height * clamped + 12;
   }
 
   Future<void> _pickMapStyle() async {
@@ -535,27 +557,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _focusAlarm(LocationAlarm alarm) {
-    _moveToVisibleCentre(LatLng(alarm.latitude, alarm.longitude), 15);
+    _moveToVisibleCentre(
+      LatLng(alarm.latitude, alarm.longitude),
+      zoomForRadius(alarm.radiusMeters),
+    );
   }
 
-  /// Height of the floating top bar: 12 padding, a 48 button, 12 padding.
   static const _topBarHeight = 72.0;
 
-  /// Centres [point] in the part of the map the user can actually see: below
-  /// the top bar and above the alarm sheet, at whatever height the sheet is.
-  ///
-  /// A plain `move` centres on the middle of the whole screen. With the
-  /// sheet open to 62% that is behind the sheet, so tapping an alarm in the
-  /// list moved the map to it and left its pin hidden.
   void _moveToVisibleCentre(LatLng point, double zoom) {
     if (!mounted) return;
     final media = MediaQuery.of(context);
     final height = media.size.height;
     final visibleTop = media.padding.top + _topBarHeight;
-    final visibleBottom = height * (1 - _sheetExtent);
+    final visibleBottom = height * (1 - _sheetExtent.value);
     final visibleCentre = (visibleTop + visibleBottom) / 2;
-    // flutter_map puts the target at (screen centre + offset): a negative dy
-    // lifts it above the middle of the screen into the visible area.
     _mapController.move(
       point,
       zoom,
@@ -616,7 +632,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               shape: BoxShape.circle,
               color: AppTheme.userPosition,
               border: Border.all(color: AppTheme.userPositionRing, width: 3),
-              boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)],
+              boxShadow: const [
+                BoxShadow(
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                  color: Colors.black38,
+                ),
+              ],
             ),
           ),
         ),
@@ -745,66 +767,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// accident.
   Widget _buildMapControls(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Positioned(
-      right: 16,
-      bottom: _mapControlsBottomInset(context),
-      child: IgnorePointer(
-        ignoring: _mapControlsHidden,
-        child: AnimatedOpacity(
-          opacity: _mapControlsHidden ? 0 : 1,
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            // End, not the default centre: the wide "Add alarm" button sets
-            // the column's width, so centred small buttons sit inset from
-            // the screen edge and read as misaligned against it.
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              FloatingActionButton.small(
-                heroTag: 'style',
-                tooltip: 'Map style',
-                // White with a blue glyph, the inverse of the extended button
-                // below. Only one control in this column is the primary
-                // action, and filling all three in Signal Blue would say
-                // otherwise — as well as putting three saturated blocks over
-                // a map the design system asks to keep readable.
-                backgroundColor: scheme.surface,
-                foregroundColor: scheme.primary,
-                onPressed: _pickMapStyle,
-                child: const Icon(Icons.layers_outlined),
+    return ValueListenableBuilder<double>(
+      valueListenable: _sheetExtent,
+      builder: (context, extent, _) {
+        final hidden = extent > _controlsFadeAt;
+        return Positioned(
+          right: 16,
+          bottom: _mapControlsBottomInset(context, extent),
+          child: IgnorePointer(
+            ignoring: hidden,
+            child: AnimatedOpacity(
+              opacity: hidden ? 0 : 1,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  FloatingActionButton.small(
+                    heroTag: 'style',
+                    tooltip: 'Map style',
+                    backgroundColor: scheme.surface,
+                    foregroundColor: scheme.primary,
+                    onPressed: _pickMapStyle,
+                    child: const Icon(Icons.layers_outlined),
+                  ),
+                  const SizedBox(height: 12),
+                  FloatingActionButton.small(
+                    heroTag: 'locate',
+                    tooltip: 'Centre on my location',
+                    backgroundColor: scheme.surface,
+                    foregroundColor: scheme.primary,
+                    onPressed:
+                        _locating ? null : () => _locateUser(recenter: true),
+                    child: _locating
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: scheme.primary,
+                            ),
+                          )
+                        : const Icon(Icons.my_location),
+                  ),
+                  const SizedBox(height: 12),
+                  FloatingActionButton.extended(
+                    heroTag: 'add',
+                    onPressed: _addAlarm,
+                    icon: const Icon(Icons.add_location_alt),
+                    label: const Text('Add alarm'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
-              FloatingActionButton.small(
-                heroTag: 'locate',
-                tooltip: 'Centre on my location',
-                backgroundColor: scheme.surface,
-                foregroundColor: scheme.primary,
-                // Getting a real fix can take a few seconds, so the button
-                // has to show it is working rather than looking inert.
-                onPressed: _locating ? null : () => _locateUser(recenter: true),
-                child: _locating
-                    ? SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: scheme.primary,
-                        ),
-                      )
-                    : const Icon(Icons.my_location),
-              ),
-              const SizedBox(height: 12),
-              FloatingActionButton.extended(
-                heroTag: 'add',
-                onPressed: _addAlarm,
-                icon: const Icon(Icons.add_location_alt),
-                label: const Text('Add alarm'),
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -869,20 +888,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// permanent, unmissable banner.
   Widget _buildPermissionWarning(BuildContext context) {
     final permissions = _permissions;
-    if (permissions == null || permissions.isFullyReady) {
-      return const SizedBox.shrink();
-    }
-    if (!_alarms.any((a) => a.isActive)) return const SizedBox.shrink();
+    if (permissions == null) return const SizedBox.shrink();
+    final activeAlarms = _alarms.where((a) => a.isActive).toList();
+    if (activeAlarms.isEmpty) return const SizedBox.shrink();
 
-    final scheme = Theme.of(context).colorScheme;
+    final needsFullScreen = activeAlarms.any((a) => !a.isNotificationOnly);
     final missing = <String>[
       if (!permissions.locationServiceEnabled) 'location services',
       if (!permissions.foregroundLocationGranted) 'location access',
       if (!permissions.backgroundLocationGranted) '"Allow all the time"',
       if (!permissions.notificationsGranted) 'notifications',
-      if (!permissions.fullScreenIntentAllowed) 'full-screen alarm access',
+      if (needsFullScreen && !permissions.fullScreenIntentAllowed)
+        'full-screen alarm access',
       if (!permissions.batteryOptimizationDisabled) 'unrestricted battery access',
     ];
+    if (missing.isEmpty) return const SizedBox.shrink();
+
+    final scheme = Theme.of(context).colorScheme;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 0),
@@ -963,8 +985,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // once it settles.
     return NotificationListener<DraggableScrollableNotification>(
       onNotification: (notification) {
-        if (notification.extent != _sheetExtent) {
-          setState(() => _sheetExtent = notification.extent);
+        if (notification.extent != _sheetExtent.value) {
+          _sheetExtent.value = notification.extent;
         }
         return false;
       },
@@ -972,18 +994,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         initialChildSize: _sheetCollapsed,
         minChildSize: _sheetCollapsed,
         maxChildSize: _sheetExpanded,
-      builder: (context, scrollController) {
-        return Container(
-          decoration: BoxDecoration(
-            color: scheme.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            boxShadow: [
-              BoxShadow(
-                blurRadius: 16,
-                color: scheme.shadow.withValues(alpha: 0.16),
-              ),
-            ],
-          ),
+        builder: (context, scrollController) {
+          return Container(
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+              boxShadow: [
+                BoxShadow(
+                  blurRadius: 16,
+                  offset: const Offset(0, -4),
+                  color: scheme.shadow.withValues(alpha: 0.16),
+                ),
+              ],
+            ),
           child: CustomScrollView(
             controller: scrollController,
             slivers: [
@@ -1112,18 +1135,24 @@ class _AlarmCard extends StatelessWidget {
     final radiusLabel = formatRadiusWithUnit(alarm.radiusMeters, unit);
     final distance = distanceMetres;
 
-    // A repeating alarm outlives its ring, which is the opposite of what
-    // every alarm in this app used to do, so the row has to say so.
-    final schedule = alarm.repeats ? ' · ${alarm.scheduleLabel}' : '';
+    final scheduleText = formatLocalizedSchedule(
+      context,
+      repeatDays: alarm.repeatDays,
+      activeWindow: alarm.activeWindow,
+      triggerOnEntry: alarm.triggerOnEntry,
+    );
+    final scheduleClause = scheduleText.isNotEmpty ? ', $scheduleText' : '';
 
+    final verb = alarm.isNotificationOnly ? 'notifies' : 'rings';
+    final verbCap = alarm.isNotificationOnly ? 'Notifies' : 'Rings';
     final String subtitle;
     if (!alarm.isActive) {
-      subtitle = 'Paused · rings within $radiusLabel$schedule';
+      subtitle = 'Paused, $verb within $radiusLabel$scheduleClause';
     } else if (distance == null) {
-      subtitle = 'Rings within $radiusLabel$schedule';
+      subtitle = '$verbCap within $radiusLabel$scheduleClause';
     } else {
       subtitle =
-          '${formatDistance(distance, unit)} away · rings within $radiusLabel$schedule';
+          '${formatDistance(distance, unit)} away · $verb within $radiusLabel$scheduleClause';
     }
 
     return Card(
@@ -1134,14 +1163,19 @@ class _AlarmCard extends StatelessWidget {
           backgroundColor:
               alarm.isActive ? scheme.primaryContainer : scheme.surfaceContainerHighest,
           child: Icon(
-            alarm.isActive
-                ? (alarm.repeats ? Icons.repeat : Icons.notifications_active)
-                : Icons.notifications_off,
+            !alarm.isActive
+                ? Icons.notifications_off
+                : alarm.isNotificationOnly
+                    ? Icons.notifications_outlined
+                    : (alarm.repeats ? Icons.repeat : Icons.notifications_active),
             color: alarm.isActive ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
           ),
         ),
         title: Text(alarm.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text(subtitle),
+        subtitle: Text(
+          subtitle,
+          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+        ),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1149,15 +1183,32 @@ class _AlarmCard extends StatelessWidget {
               value: alarm.isActive,
               onChanged: (_) => onToggle(),
             ),
-            IconButton(
-              tooltip: 'Edit',
-              icon: const Icon(Icons.edit_outlined),
-              onPressed: onEdit,
-            ),
-            IconButton(
-              tooltip: 'Delete',
-              icon: const Icon(Icons.delete_outline),
-              onPressed: onDelete,
+            PopupMenuButton<String>(
+              tooltip: 'Alarm actions',
+              onSelected: (action) {
+                if (action == 'edit') onEdit();
+                if (action == 'delete') onDelete();
+              },
+              itemBuilder: (context) => const [
+                PopupMenuItem(
+                  value: 'edit',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.edit_outlined),
+                    title: Text('Edit'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.delete_outline),
+                    title: Text('Delete'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

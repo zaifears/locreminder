@@ -23,6 +23,10 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         if (AlarmStore(context).loadAll().isEmpty()) return
+        if (!LocationWatchService.hasLocationPermission(context)) {
+            NotificationHelper.postWatchStoppedNotification(context)
+            return
+        }
 
         try {
             ContextCompat.startForegroundService(

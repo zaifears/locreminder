@@ -149,6 +149,11 @@ const _vendorProfiles = <_VendorProfile>[
             'Settings > Apps > Manage apps > LocReminder > Battery saver > No restrictions',
       ),
       OemStep(
+        title: 'Avoid system-wide Battery Saver on critical journeys',
+        path:
+            'MIUI / HyperOS Battery Saver restricts background GPS when the screen is off and mobile data is disabled, even for apps set to No restrictions',
+      ),
+      OemStep(
         title: 'Allow Show on Lock screen & Background pop-ups',
         path:
             'Settings > Apps > Manage apps > LocReminder > Other permissions > enable "Show on Lock screen" & "Display pop-up windows while running in the background"',

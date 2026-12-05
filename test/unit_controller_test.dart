@@ -30,6 +30,15 @@ void main() {
       expect(formatRadiusWithUnit(1600, DistanceUnit.miles), '0.99 mi');
       expect(formatRadiusWithUnit(3000, DistanceUnit.miles), '1.86 mi');
     });
+
+    test('formats custom radii beyond 3 km up to 100 km with up to 2 decimals', () {
+      expect(formatRadiusWithUnit(4250, DistanceUnit.km), '4.25 km');
+      expect(formatRadiusWithUnit(5000, DistanceUnit.km), '5.0 km');
+      expect(formatRadiusWithUnit(10000, DistanceUnit.km), '10 km');
+      expect(formatRadiusWithUnit(12500, DistanceUnit.km), '12.5 km');
+      expect(formatRadiusWithUnit(100000, DistanceUnit.km), '100 km');
+      expect(formatRadiusWithUnit(100000, DistanceUnit.miles), '62.14 mi');
+    });
   });
 
   group('UnitController', () {

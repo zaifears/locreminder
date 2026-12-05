@@ -3,6 +3,7 @@ package com.zaifears.locreminder
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
 
 /**
  * A saved destination alarm, mirrored on the native side so the
@@ -20,12 +21,123 @@ data class AlarmEntry(
      * which is what every alarm saved before repeats existed becomes.
      */
     val repeatDays: Set<Int> = emptySet(),
+    /**
+     * How this alarm alerts the user on arrival: "alarm" (full-screen looping
+     * alarm, default) or "notification" (standard dismissible notification).
+     */
+    val alertMode: String = ALERT_MODE_ALARM,
+    /**
+     * Optional active time-of-day window in minutes since midnight (0..1439).
+     * Both null (or equal) means the alarm is active at any time of day.
+     */
+    val activeStartMinute: Int? = null,
+    val activeEndMinute: Int? = null,
+    /**
+     * Which arrival into the zone should trigger the alarm (1 = first entry,
+     * 2 = second entry, etc.).
+     */
+    val triggerOnEntry: Int = 1,
 ) {
     val repeats: Boolean get() = repeatDays.isNotEmpty()
+    val isNotificationOnly: Boolean get() = alertMode == ALERT_MODE_NOTIFICATION
+    val hasTimeWindow: Boolean
+        get() = activeStartMinute != null &&
+            activeEndMinute != null &&
+            activeStartMinute != activeEndMinute
 
     /** Whether this alarm is allowed to ring on [isoWeekday] (1 = Monday). */
     fun ringsOn(isoWeekday: Int): Boolean =
         repeatDays.isEmpty() || isoWeekday in repeatDays
+
+    /**
+     * Whether [minuteOfDay] (0..1439) falls inside this alarm's active window.
+     * Supports both same-day windows (e.g. 09:00..17:00) and overnight windows
+     * (e.g. 22:00..06:00).
+     */
+    fun isWithinTimeWindow(minuteOfDay: Int): Boolean {
+        val start = activeStartMinute
+        val end = activeEndMinute
+        if (start == null || end == null || start == end) return true
+        return if (start < end) {
+            minuteOfDay in start..end
+        } else {
+            minuteOfDay >= start || minuteOfDay <= end
+        }
+    }
+
+    /**
+     * Resolves the effective schedule weekday (1 = Monday .. 7 = Sunday) and
+     * calendar date (`YYYY-MM-DD`) for [now].
+     *
+     * For an overnight window such as 22:00 to 06:00, times between midnight
+     * and [activeEndMinute] belong to the *previous* evening's shift rather
+     * than the new calendar day: a Friday 22:00-06:00 alarm must keep watching
+     * until 06:00 Saturday, must not misfire at 05:00 Friday morning, and must
+     * record its single ring against Friday's date either side of midnight.
+     */
+    fun effectiveDay(now: Calendar): Pair<Int, String> {
+        val minuteOfDay = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val start = activeStartMinute
+        val end = activeEndMinute
+        val effectiveCal = if (
+            start != null &&
+            end != null &&
+            start > end &&
+            minuteOfDay <= end
+        ) {
+            (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+        } else {
+            now
+        }
+        val isoWeekday = ((effectiveCal.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1
+        val dateStr = "%04d-%02d-%02d".format(
+            effectiveCal.get(Calendar.YEAR),
+            effectiveCal.get(Calendar.MONTH) + 1,
+            effectiveCal.get(Calendar.DAY_OF_MONTH),
+        )
+        return isoWeekday to dateStr
+    }
+
+    /**
+     * True while inside the active window or within [leadMinutes] before it
+     * opens, so the watcher wakes GPS ahead of the window without polling all
+     * day outside it. 30 minutes comfortably outlasts Android Doze's inexact
+     * alarm deferral window.
+     */
+    fun isApproachingOrWithinWindow(
+        minuteOfDay: Int,
+        leadMinutes: Int = DEFAULT_WINDOW_LEAD_MINUTES,
+    ): Boolean {
+        val start = activeStartMinute
+        val end = activeEndMinute
+        if (start == null || end == null || start == end) return true
+        if (isWithinTimeWindow(minuteOfDay)) return true
+        val minutesUntilStart = (start - minuteOfDay + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        return minutesUntilStart in 0..leadMinutes
+    }
+
+    /**
+     * Minutes from [minuteOfDay] until the lead-in window opens, or null when
+     * already inside the lead-in / active window (or when no window is set).
+     */
+    fun minutesUntilLeadWindow(
+        minuteOfDay: Int,
+        leadMinutes: Int = DEFAULT_WINDOW_LEAD_MINUTES,
+    ): Int? {
+        val start = activeStartMinute
+        val end = activeEndMinute
+        if (start == null || end == null || start == end) return null
+        if (isApproachingOrWithinWindow(minuteOfDay, leadMinutes)) return null
+        val leadStart = (start - leadMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        return (leadStart - minuteOfDay + MINUTES_PER_DAY) % MINUTES_PER_DAY
+    }
+
+    companion object {
+        const val ALERT_MODE_ALARM = "alarm"
+        const val ALERT_MODE_NOTIFICATION = "notification"
+        const val DEFAULT_WINDOW_LEAD_MINUTES = 30
+        private const val MINUTES_PER_DAY = 24 * 60
+    }
 }
 
 /**
@@ -61,6 +173,11 @@ class AlarmStore(context: Context) {
                 longitude = obj.getDouble("longitude"),
                 radius = obj.getDouble("radius"),
                 repeatDays = obj.optJSONArray("repeatDays").toWeekdaySet(),
+                alertMode = obj.optString("alertMode", AlarmEntry.ALERT_MODE_ALARM)
+                    .ifEmpty { AlarmEntry.ALERT_MODE_ALARM },
+                activeStartMinute = obj.optMinuteOfDay("activeStartMinute"),
+                activeEndMinute = obj.optMinuteOfDay("activeEndMinute"),
+                triggerOnEntry = obj.optInt("triggerOnEntry", 1).coerceIn(1, 10),
             )
         }
 
@@ -97,6 +214,14 @@ class AlarmStore(context: Context) {
             obj.put("longitude", e.longitude)
             obj.put("radius", e.radius)
             obj.put("repeatDays", JSONArray(e.repeatDays.sorted()))
+            obj.put("alertMode", e.alertMode)
+            if (e.activeStartMinute != null && e.activeEndMinute != null) {
+                obj.put("activeStartMinute", e.activeStartMinute)
+                obj.put("activeEndMinute", e.activeEndMinute)
+            }
+            if (e.triggerOnEntry > 1) {
+                obj.put("triggerOnEntry", e.triggerOnEntry)
+            }
             array.put(obj)
         }
         prefs.edit().putString(KEY_ENTRIES, array.toString()).commit()
@@ -132,4 +257,10 @@ private fun JSONArray?.toWeekdaySet(): Set<Int> {
         if (day in 1..7) days.add(day)
     }
     return days
+}
+
+private fun JSONObject.optMinuteOfDay(key: String): Int? {
+    if (!has(key) || isNull(key)) return null
+    val value = optInt(key, -1)
+    return if (value in 0 until 24 * 60) value else null
 }

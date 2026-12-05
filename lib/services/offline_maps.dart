@@ -186,6 +186,9 @@ class OfflineMaps {
 
     if (offline.value) return;
     offline.value = true;
+    // Trigger TileLayer(reset: refresh) so stale cached tiles immediately
+    // replace network-failed tiles instead of leaving blank squares.
+    _resetController.add(null);
   }
 
   // ------------------------------------------------------------- prefetching
@@ -209,22 +212,40 @@ class OfflineMaps {
   /// something else, and a failure means the map is exactly as good as it was
   /// before. Returns how many tiles were actually fetched, for tests and
   /// logging.
+  /// Picks four zoom levels suited to [radiusMetres] so large custom-radius
+  /// alarms cache regional overview tiles as well as street-level detail,
+  /// without exceeding [_prefetchTileLimit].
+  @visibleForTesting
+  static List<int> prefetchZoomsForRadius(double radiusMetres) {
+    if (radiusMetres <= 3000) return _prefetchZooms;
+    final base = (15.5 - math.log(radiusMetres / 500.0) / math.ln2)
+        .round()
+        .clamp(6, 13);
+    return <int>{base, base + 1, 14, 15}.toList()..sort();
+  }
+
   static Future<int> saveArea({
     required double latitude,
     required double longitude,
     required String urlTemplate,
     double radiusMetres = _prefetchRadiusMetres,
-    List<int> zooms = _prefetchZooms,
+    List<int>? zooms,
   }) async {
     if (offline.value) return 0;
 
+    final effectiveZooms = zooms ?? prefetchZoomsForRadius(radiusMetres);
     final urls = <String>[];
-    for (final zoom in zooms) {
+    for (final zoom in effectiveZooms) {
+      // Cap the radius at deep street zooms (>= 14) so a 100 km alarm still
+      // caches the destination stop's streets without enumerating 250k tiles.
+      final spanRadius = zoom >= 14
+          ? math.min(radiusMetres, _prefetchRadiusMetres)
+          : math.min(radiusMetres, 100000.0);
       urls.addAll(
         tileUrlsAround(
           latitude: latitude,
           longitude: longitude,
-          radiusMetres: radiusMetres,
+          radiusMetres: spanRadius,
           zoom: zoom,
           urlTemplate: urlTemplate,
         ),
@@ -251,16 +272,23 @@ class OfflineMaps {
         final response = await client.get(Uri.parse(url), headers: headers);
         if (response.statusCode != 200 || response.bodyBytes.isEmpty) continue;
 
-        late final CachedMapTileMetadata metadata;
+        late final CachedMapTileMetadata parsed;
         try {
-          metadata = CachedMapTileMetadata.fromHttpHeaders(response.headers);
+          parsed = CachedMapTileMetadata.fromHttpHeaders(response.headers);
         } catch (_) {
-          metadata = CachedMapTileMetadata(
+          parsed = CachedMapTileMetadata(
             staleAt: DateTime.timestamp().add(_freshFor),
             lastModified: null,
             etag: null,
           );
         }
+        // Keep prefetched tiles fresh for the full 30-day offline window rather
+        // than OSM's ~24h browser Cache-Control header.
+        final metadata = CachedMapTileMetadata(
+          staleAt: DateTime.timestamp().add(_freshFor),
+          lastModified: parsed.lastModified,
+          etag: parsed.etag,
+        );
 
         await cachingProvider.putTile(
           url: url,
