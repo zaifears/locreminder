@@ -10,6 +10,10 @@ only the universal APK.
 
 | Release | APK | Detections | Report | SHA-256 of the APK |
 |---|---|---|---|---|
+| [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/27d09161e918d6d11c7b2b66183e6b3e0c66dcb12224af477680e83701ae141c) | `27d09161e918d6d11c7b2b66183e6b3e0c66dcb12224af477680e83701ae141c` |
+| [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-armeabi-v7a-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/ad21c2121512bdd79b3c734436c67d659f80659cfd5f9c216826481aa7c0f63b) | `ad21c2121512bdd79b3c734436c67d659f80659cfd5f9c216826481aa7c0f63b` |
+| [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-arm64-v8a-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/c6ffcd0019c8dac3b34b4d7adf179202b87a572b45c60c9a66397ab280da1822) | `c6ffcd0019c8dac3b34b4d7adf179202b87a572b45c60c9a66397ab280da1822` |
+| [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-x86_64-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/c652f8e6f7775707f98f2579ec9888609e76e42467419c9a41a76050be2bb543) | `c652f8e6f7775707f98f2579ec9888609e76e42467419c9a41a76050be2bb543` |
 | [`v2.1.2`](https://github.com/zaifears/locreminder/releases/tag/v2.1.2) | `app-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/fda8f12999732bbd5e5f90cc3bf321dd7675cc49caeb58f7d4cd49e4cddcfd41) | `fda8f12999732bbd5e5f90cc3bf321dd7675cc49caeb58f7d4cd49e4cddcfd41` |
 | [`v2.1.2`](https://github.com/zaifears/locreminder/releases/tag/v2.1.2) | `app-armeabi-v7a-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/cb42d3ccade625de859fa64bb6c056f5658082dfef69b6e6c2a63be375e1fefb) | `cb42d3ccade625de859fa64bb6c056f5658082dfef69b6e6c2a63be375e1fefb` |
 | [`v2.1.2`](https://github.com/zaifears/locreminder/releases/tag/v2.1.2) | `app-arm64-v8a-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/f2ffbd002d3453723261f17681c826dd2c96d67fb0990fca65224d591d04ad10) | `f2ffbd002d3453723261f17681c826dd2c96d67fb0990fca65224d591d04ad10` |
