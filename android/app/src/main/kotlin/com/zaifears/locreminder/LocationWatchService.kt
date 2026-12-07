@@ -685,6 +685,10 @@ class LocationWatchService : Service() {
             } else {
                 ignoredSince.remove(entry.id)
                 arrivalState.markOutside(entry.id)
+                if (entry.autoEndOnExit) {
+                    NotificationHelper.clearReminderNotification(this, entry.id)
+                    AlarmForegroundService.stopIfRingingAlarm(this, entry.id)
+                }
             }
 
             if (entry.id !in triggeredIds && (closest == null || distance < closest.second)) {

@@ -41,12 +41,16 @@ class ScheduleSelection {
     this.everyEntry = false,
     this.activeWindow,
     this.triggerOnEntry = 1,
+    this.autoEndOnExit = true,
   });
 
   final Set<int> repeatDays;
   final bool everyEntry;
   final ActiveTimeWindow? activeWindow;
   final int triggerOnEntry;
+
+  /// Stop the ringing alert / clear the arrival notification on exit.
+  final bool autoEndOnExit;
 }
 
 /// Asks when the alarm should trigger: repeat days, optional active time-of-day
@@ -142,6 +146,7 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
   late int _triggerOnEntry = widget.initial.everyEntry
       ? 1
       : widget.initial.triggerOnEntry;
+  late bool _autoEndOnExit = widget.initial.autoEndOnExit;
 
   void _toggleDay(int day) {
     setState(() {
@@ -182,6 +187,7 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
         everyEntry: _everyEntry,
         activeWindow: window,
         triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
+        autoEndOnExit: _autoEndOnExit,
       ),
     );
   }
@@ -359,6 +365,17 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                     ),
                   ),
               ],
+              const Divider(height: 28),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Stop when you leave'),
+                subtitle: const Text(
+                  'Ends the ringing alarm or clears the arrival notification '
+                  'once you leave this area.',
+                ),
+                value: _autoEndOnExit,
+                onChanged: (value) => setState(() => _autoEndOnExit = value),
+              ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,

@@ -30,6 +30,7 @@ class NativeBridge {
       'activeStartMinute': alarm.activeWindow?.startMinute,
       'activeEndMinute': alarm.activeWindow?.endMinute,
       'triggerOnEntry': alarm.everyEntry ? 1 : alarm.triggerOnEntry,
+      'autoEndOnExit': alarm.autoEndOnExit,
     });
   }
 

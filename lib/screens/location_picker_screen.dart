@@ -29,6 +29,7 @@ class PickedLocation {
     this.alertMode = AlertMode.alarm,
     this.activeWindow,
     this.triggerOnEntry = 1,
+    this.autoEndOnExit = true,
   });
 
   final String label;
@@ -50,6 +51,9 @@ class PickedLocation {
 
   /// Which arrival into the zone triggers the alarm (1 = first entry).
   final int triggerOnEntry;
+
+  /// Stop ringing / clear notification when leaving the radius.
+  final bool autoEndOnExit;
 }
 
 /// Full-screen destination picker: search by name, or drag the map under a
@@ -121,6 +125,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   AlertMode _alertMode = AlertMode.alarm;
   ActiveTimeWindow? _activeWindow;
   int _triggerOnEntry = 1;
+  bool _autoEndOnExit = true;
   MapStyle _mapStyle = MapStyle.standard;
 
   late LatLng _center = widget.initialCenter;
@@ -190,6 +195,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _alertMode = alarm.alertMode;
       _activeWindow = alarm.activeWindow;
       _triggerOnEntry = alarm.everyEntry ? 1 : alarm.triggerOnEntry;
+      _autoEndOnExit = alarm.autoEndOnExit;
       _chosenName = alarm.label;
     }
     _resolveAddress();
@@ -515,6 +521,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         alertMode: _alertMode,
         activeWindow: _activeWindow,
         triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
+        autoEndOnExit: _autoEndOnExit,
       ),
     );
   }
@@ -1102,6 +1109,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         everyEntry: _everyEntry,
         activeWindow: _activeWindow,
         triggerOnEntry: _triggerOnEntry,
+        autoEndOnExit: _autoEndOnExit,
       ),
     );
     if (picked == null || !mounted) return;
@@ -1110,6 +1118,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _everyEntry = picked.everyEntry;
       _activeWindow = picked.activeWindow;
       _triggerOnEntry = picked.everyEntry ? 1 : picked.triggerOnEntry;
+      _autoEndOnExit = picked.autoEndOnExit;
     });
   }
 

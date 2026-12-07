@@ -76,6 +76,8 @@ class MainActivity : FlutterActivity() {
                     } else {
                         (call.argument<Int>("triggerOnEntry") ?: 1).coerceIn(1, 10)
                     }
+                    // Absent from older Dart builds → default on.
+                    val autoEndOnExit = call.argument<Boolean>("autoEndOnExit") ?: true
                     if (id == null || lat == null || lng == null || radius == null) {
                         result.error("INVALID_ARGS", "id, latitude, longitude and radius are required", null)
                     } else {
@@ -105,6 +107,7 @@ class MainActivity : FlutterActivity() {
                                 activeStartMinute = activeStartMinute,
                                 activeEndMinute = activeEndMinute,
                                 triggerOnEntry = triggerOnEntry,
+                                autoEndOnExit = autoEndOnExit,
                             ),
                         )
                         result.success(true)

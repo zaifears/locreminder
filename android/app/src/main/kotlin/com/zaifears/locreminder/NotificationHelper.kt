@@ -219,6 +219,12 @@ object NotificationHelper {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.cancel(LOCATION_OFF_NOTIFICATION_ID)
     }
+
+    /** Clears a notification-only arrival alert for [alarmId]. */
+    fun clearReminderNotification(context: Context, alarmId: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(alarmId, REMINDER_NOTIFICATION_ID)
+    }
 }
 
 /** Keeps the POST_NOTIFICATIONS permission check in one place. */

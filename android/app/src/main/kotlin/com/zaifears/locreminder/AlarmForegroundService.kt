@@ -88,6 +88,7 @@ class AlarmForegroundService : Service() {
         if (isRinging) {
             Log.i(TAG, "Already ringing; folding in $label")
             if (label !in ringingLabels) ringingLabels.add(label)
+            if (alarmId.isNotEmpty()) ringingAlarmIds.add(alarmId)
             consumeAlarm(alarmId)
             promoteToForeground(ringingLabel(), alarmId)
             if (!hasAudioFocus) requestAudioFocus()
@@ -100,12 +101,15 @@ class AlarmForegroundService : Service() {
 
         isRinging = true
         ringingLabels.clear()
+        ringingAlarmIds.clear()
         ringingLabels.add(label)
+        if (alarmId.isNotEmpty()) ringingAlarmIds.add(alarmId)
 
         NotificationHelper.ensureAlarmChannel(this)
         if (!promoteToForeground(ringingLabel(), alarmId)) {
             isRinging = false
             ringingLabels.clear()
+            ringingAlarmIds.clear()
             NotificationHelper.postFallbackAlarmNotification(this, label)
             consumeAlarm(alarmId)
             stopSelf()
@@ -183,6 +187,10 @@ class AlarmForegroundService : Service() {
 
         isRinging = false
         ringingLabels.clear()
+        ringingAlarmIds.clear()
+        sendBroadcast(
+            Intent(ACTION_STOPPED).setPackage(packageName),
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -482,6 +490,8 @@ class AlarmForegroundService : Service() {
         private const val TAG = "AlarmForegroundService"
         const val ACTION_START = "com.zaifears.locreminder.action.START_ALARM"
         const val ACTION_STOP = "com.zaifears.locreminder.action.STOP_ALARM"
+        /** Broadcast so [AlarmActivity] can close when the ring ends remotely. */
+        const val ACTION_STOPPED = "com.zaifears.locreminder.action.ALARM_STOPPED"
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_LABEL = "extra_label"
         private const val NOTIFICATION_ID = 4201
@@ -489,5 +499,24 @@ class AlarmForegroundService : Service() {
 
         var isRinging: Boolean = false
             private set
+
+        private val ringingAlarmIds = mutableSetOf<String>()
+
+        fun isRingingAlarm(alarmId: String): Boolean =
+            isRinging && alarmId.isNotEmpty() && alarmId in ringingAlarmIds
+
+        /** Stops the current ring if [alarmId] is among the destinations ringing. */
+        fun stopIfRingingAlarm(context: Context, alarmId: String) {
+            if (!isRingingAlarm(alarmId)) return
+            Log.i(TAG, "Auto-ending ring for $alarmId after geofence exit")
+            val intent = Intent(context, AlarmForegroundService::class.java).apply {
+                action = ACTION_STOP
+            }
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not auto-stop alarm service", e)
+            }
+        }
     }
 }

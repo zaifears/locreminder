@@ -251,4 +251,32 @@ void main() {
       expect(alarm.scheduleSummary, 'Always, 16:00 to 19:00');
     });
   });
+
+  group('autoEndOnExit', () {
+    test('defaults to on and omits the key when true', () {
+      final alarm = _alarm();
+      expect(alarm.autoEndOnExit, isTrue);
+      expect(alarm.toJson().containsKey('autoEndOnExit'), isFalse);
+    });
+
+    test('persists false and round-trips', () {
+      final original = _alarm().copyWith(autoEndOnExit: false);
+      final json = original.toJson();
+      expect(json['autoEndOnExit'], isFalse);
+      expect(LocationAlarm.fromJson(json).autoEndOnExit, isFalse);
+    });
+
+    test('legacy JSON without the key loads as on', () {
+      final legacy = {
+        'id': 'legacy-auto',
+        'label': 'Shop',
+        'latitude': 23.8103,
+        'longitude': 90.4125,
+        'radiusMeters': 500.0,
+        'isActive': true,
+        'createdAt': '2026-01-01T08:30:00.000Z',
+      };
+      expect(LocationAlarm.fromJson(legacy).autoEndOnExit, isTrue);
+    });
+  });
 }

@@ -42,6 +42,11 @@ data class AlarmEntry(
      * 2 = second entry, etc.).
      */
     val triggerOnEntry: Int = 1,
+    /**
+     * When true, stops a ringing full-screen alarm / clears the arrival
+     * notification once the user leaves this alarm's radius. Default on.
+     */
+    val autoEndOnExit: Boolean = true,
 ) {
     /** Survives after ringing (day schedule or Always), unlike a one-shot. */
     val repeats: Boolean get() = everyEntry || repeatDays.isNotEmpty()
@@ -198,6 +203,8 @@ class AlarmStore(context: Context) {
                 } else {
                     obj.optInt("triggerOnEntry", 1).coerceIn(1, 10)
                 },
+                // Absent key (legacy / Dart default-on) means true.
+                autoEndOnExit = !obj.has("autoEndOnExit") || obj.optBoolean("autoEndOnExit", true),
             )
         }
 
@@ -247,6 +254,9 @@ class AlarmStore(context: Context) {
             }
             if (!e.everyEntry && e.triggerOnEntry > 1) {
                 obj.put("triggerOnEntry", e.triggerOnEntry)
+            }
+            if (!e.autoEndOnExit) {
+                obj.put("autoEndOnExit", false)
             }
             array.put(obj)
         }

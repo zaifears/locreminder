@@ -165,6 +165,7 @@ class LocationAlarm {
     this.alertMode = AlertMode.alarm,
     this.activeWindow,
     this.triggerOnEntry = 1,
+    this.autoEndOnExit = true,
   });
 
   final String id;
@@ -195,6 +196,10 @@ class LocationAlarm {
 
   /// Which arrival into the zone triggers the alarm (1 = first entry).
   final int triggerOnEntry;
+
+  /// When true, stops a ringing full-screen alarm / clears the arrival
+  /// notification once the user leaves this alarm's radius.
+  final bool autoEndOnExit;
 
   bool get repeats => everyEntry || repeatDays.isNotEmpty;
   bool get isNotificationOnly => alertMode == AlertMode.notification;
@@ -229,6 +234,7 @@ class LocationAlarm {
     ActiveTimeWindow? activeWindow,
     bool clearActiveWindow = false,
     int? triggerOnEntry,
+    bool? autoEndOnExit,
   }) {
     return LocationAlarm(
       id: id,
@@ -243,6 +249,7 @@ class LocationAlarm {
       alertMode: alertMode ?? this.alertMode,
       activeWindow: clearActiveWindow ? null : (activeWindow ?? this.activeWindow),
       triggerOnEntry: triggerOnEntry ?? this.triggerOnEntry,
+      autoEndOnExit: autoEndOnExit ?? this.autoEndOnExit,
     );
   }
 
@@ -266,6 +273,9 @@ class LocationAlarm {
           'activeEndMinute': activeWindow!.endMinute,
         },
         if (!everyEntry && triggerOnEntry > 1) 'triggerOnEntry': triggerOnEntry,
+        // Default is on; only persist the off case so older records without
+        // the key keep the same default when this build reads them.
+        if (!autoEndOnExit) 'autoEndOnExit': false,
       };
 
   factory LocationAlarm.fromJson(Map<String, dynamic> json) {
@@ -297,6 +307,8 @@ class LocationAlarm {
           : sanitizeTriggerOnEntry(
               (json['triggerOnEntry'] as num?)?.toInt(),
             ),
+      // Absent key (legacy) means on — matching the product default.
+      autoEndOnExit: json['autoEndOnExit'] != false,
     );
   }
 }
