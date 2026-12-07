@@ -1,17 +1,11 @@
-/// How often an alarm may ring, held as the set of weekdays it is armed on.
+/// Weekdays an alarm is armed on, in `DateTime.weekday` numbering
+/// (1 = Monday … 7 = Sunday).
 ///
-/// One field covers every choice the picker offers, in `DateTime.weekday`
-/// numbering (1 = Monday … 7 = Sunday). Empty means once and then it is gone;
-/// a single day is weekly; all seven is daily; anything else is a custom set.
-///
-/// Deliberately a set rather than an enum plus a payload. "Weekly" and "every
-/// Tuesday and Thursday" differ only in how many days are in the set, and an
-/// enum would have to carry the set anyway — then the two could disagree, and
-/// the one the alarm actually fires on would be whichever the native side
-/// happened to read.
+/// Empty means a one-shot (fire once, then delete) when [LocationAlarm.everyEntry]
+/// is false. With Always / once-per-day, the set is the day filter (all seven
+/// = every day). Frequency itself is [LocationAlarm.everyEntry], not this set.
 abstract final class RepeatSchedule {
-  /// Fires once, then deletes itself. The default, and what every alarm
-  /// saved before repeats existed becomes on upgrade.
+  /// One-shot: empty day filter. What alarms saved before repeats existed use.
   static const Set<int> once = <int>{};
 
   static const Set<int> daily = {1, 2, 3, 4, 5, 6, 7};
@@ -32,15 +26,26 @@ abstract final class RepeatSchedule {
   /// Short name for weekday [day], 1 = Monday.
   static String shortName(int day) => _names[day - 1];
 
-  /// How to say this schedule in a sentence.
-  static String describe(Set<int> days) {
-    if (days.isEmpty) return 'Once';
-    if (days.length == 7) return 'Every day';
-    if (setEquals(days, weekdays)) return 'Weekdays';
-    if (setEquals(days, weekends)) return 'Weekends';
-    if (days.length == 1) return 'Every ${_longNames[days.first - 1]}';
+  /// How to say the day filter alone (no frequency).
+  static String describeDays(Set<int> days) {
+    if (days.isEmpty || days.length == 7) return 'every day';
+    if (setEquals(days, weekdays)) return 'weekdays';
+    if (setEquals(days, weekends)) return 'weekends';
+    if (days.length == 1) return _longNames[days.first - 1];
     final sorted = days.toList()..sort();
     return sorted.map(shortName).join(', ');
+  }
+
+  /// How to say this schedule in a sentence.
+  ///
+  /// Frequency (Once / Once per day / Always) is separate from which
+  /// weekdays the alarm is armed on.
+  static String describe(Set<int> days, {bool everyEntry = false}) {
+    if (!everyEntry && days.isEmpty) return 'Once';
+    final freq = everyEntry ? 'Always' : 'Once per day';
+    // Legacy Always records cleared days; treat that as every day.
+    final armed = days.isEmpty ? daily : days;
+    return '$freq · ${describeDays(armed)}';
   }
 
   /// Keeps only real weekday numbers, so a corrupt or hand-edited record
@@ -157,9 +162,11 @@ class LocationAlarm {
     required this.isActive,
     required this.createdAt,
     this.repeatDays = RepeatSchedule.once,
+    this.everyEntry = false,
     this.alertMode = AlertMode.alarm,
     this.activeWindow,
     this.triggerOnEntry = 1,
+    this.autoEndOnExit = true,
   });
 
   final String id;
@@ -177,6 +184,11 @@ class LocationAlarm {
   /// Weekdays this alarm is armed on; see [RepeatSchedule].
   final Set<int> repeatDays;
 
+  /// When true, rings on every geofence re-entry (leave then enter), including
+  /// multiple times the same day, still limited to [repeatDays] when that set
+  /// is non-empty. Ignores [triggerOnEntry] and the once-per-day lock.
+  final bool everyEntry;
+
   /// Whether arrival rings a full-screen alarm or posts a regular notification.
   final AlertMode alertMode;
 
@@ -186,18 +198,24 @@ class LocationAlarm {
   /// Which arrival into the zone triggers the alarm (1 = first entry).
   final int triggerOnEntry;
 
-  bool get repeats => repeatDays.isNotEmpty;
+  /// When true, stops a ringing full-screen alarm / clears the arrival
+  /// notification once the user leaves this alarm's radius.
+  final bool autoEndOnExit;
+
+  bool get repeats => everyEntry || repeatDays.isNotEmpty;
   bool get isNotificationOnly => alertMode == AlertMode.notification;
 
-  /// How this alarm's repeat days read in the list.
-  String get scheduleLabel => RepeatSchedule.describe(repeatDays);
+  /// How this alarm's schedule reads in the list.
+  String get scheduleLabel =>
+      RepeatSchedule.describe(repeatDays, everyEntry: everyEntry);
 
-  /// Compact summary of repeat days, active time window, and entry threshold.
+  /// Compact summary of schedule, active time window, and entry threshold.
   String get scheduleSummary {
     final parts = <String>[
-      if (repeats) scheduleLabel,
+      if (everyEntry || repeats) scheduleLabel,
       if (activeWindow != null) activeWindow!.format24h(),
-      if (triggerOnEntry > 1) '${formatArrivalOrdinal(triggerOnEntry)} arrival',
+      if (!everyEntry && triggerOnEntry > 1)
+        '${formatArrivalOrdinal(triggerOnEntry)} arrival',
     ];
     return parts.isEmpty ? '' : parts.join(', ');
   }
@@ -212,10 +230,12 @@ class LocationAlarm {
     double? radiusMeters,
     bool? isActive,
     Set<int>? repeatDays,
+    bool? everyEntry,
     AlertMode? alertMode,
     ActiveTimeWindow? activeWindow,
     bool clearActiveWindow = false,
     int? triggerOnEntry,
+    bool? autoEndOnExit,
   }) {
     return LocationAlarm(
       id: id,
@@ -226,9 +246,11 @@ class LocationAlarm {
       isActive: isActive ?? this.isActive,
       createdAt: createdAt,
       repeatDays: repeatDays ?? this.repeatDays,
+      everyEntry: everyEntry ?? this.everyEntry,
       alertMode: alertMode ?? this.alertMode,
       activeWindow: clearActiveWindow ? null : (activeWindow ?? this.activeWindow),
       triggerOnEntry: triggerOnEntry ?? this.triggerOnEntry,
+      autoEndOnExit: autoEndOnExit ?? this.autoEndOnExit,
     );
   }
 
@@ -242,36 +264,52 @@ class LocationAlarm {
         'createdAt': createdAt.toIso8601String(),
         // Sorted so an unchanged alarm serialises identically every time,
         // which keeps a rewrite of the list from looking like an edit.
-        'repeatDays': (repeatDays.toList()..sort()),
+        // Once = empty days; Always / once-per-day keep their day filter.
+        'repeatDays': repeatDays.toList()..sort(),
+        if (everyEntry) 'everyEntry': true,
         'alertMode': alertMode.name,
         if (activeWindow != null) ...{
           'activeStartMinute': activeWindow!.startMinute,
           'activeEndMinute': activeWindow!.endMinute,
         },
-        if (triggerOnEntry > 1) 'triggerOnEntry': triggerOnEntry,
+        if (!everyEntry && triggerOnEntry > 1) 'triggerOnEntry': triggerOnEntry,
+        // Default is on; only persist the off case so older records without
+        // the key keep the same default when this build reads them.
+        if (!autoEndOnExit) 'autoEndOnExit': false,
       };
 
-  factory LocationAlarm.fromJson(Map<String, dynamic> json) => LocationAlarm(
-        id: json['id'] as String,
-        label: json['label'] as String,
-        latitude: (json['latitude'] as num).toDouble(),
-        longitude: (json['longitude'] as num).toDouble(),
-        radiusMeters: (json['radiusMeters'] as num).toDouble(),
-        isActive: json['isActive'] as bool,
-        createdAt: DateTime.parse(json['createdAt'] as String),
-        // Absent on every alarm saved before repeats existed, which is
-        // exactly what those alarms were: one-shot.
-        repeatDays: RepeatSchedule.sanitize(
-          (json['repeatDays'] as List<dynamic>? ?? const [])
-              .map((d) => (d as num).toInt()),
-        ),
-        alertMode: AlertMode.fromJson(json['alertMode']),
-        activeWindow: ActiveTimeWindow.tryParse(
-          json['activeStartMinute'],
-          json['activeEndMinute'],
-        ),
-        triggerOnEntry: sanitizeTriggerOnEntry(
-          (json['triggerOnEntry'] as num?)?.toInt(),
-        ),
-      );
+  factory LocationAlarm.fromJson(Map<String, dynamic> json) {
+    final everyEntry = json['everyEntry'] == true;
+    final parsedDays = RepeatSchedule.sanitize(
+      (json['repeatDays'] as List<dynamic>? ?? const [])
+          .map((d) => (d as num).toInt()),
+    );
+    return LocationAlarm(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      latitude: (json['latitude'] as num).toDouble(),
+      longitude: (json['longitude'] as num).toDouble(),
+      radiusMeters: (json['radiusMeters'] as num).toDouble(),
+      isActive: json['isActive'] as bool,
+      createdAt: DateTime.parse(json['createdAt'] as String),
+      // Once = empty days. Legacy Always cleared days — treat as every day.
+      // Absent repeatDays on old one-shots stays empty.
+      repeatDays: everyEntry && parsedDays.isEmpty
+          ? RepeatSchedule.daily
+          : parsedDays,
+      everyEntry: everyEntry,
+      alertMode: AlertMode.fromJson(json['alertMode']),
+      activeWindow: ActiveTimeWindow.tryParse(
+        json['activeStartMinute'],
+        json['activeEndMinute'],
+      ),
+      triggerOnEntry: everyEntry
+          ? 1
+          : sanitizeTriggerOnEntry(
+              (json['triggerOnEntry'] as num?)?.toInt(),
+            ),
+      // Absent key (legacy) means on — matching the product default.
+      autoEndOnExit: json['autoEndOnExit'] != false,
+    );
+  }
 }

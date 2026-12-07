@@ -16,20 +16,29 @@ void main() {
   group('RepeatSchedule.describe', () {
     test('names the presets the picker offers', () {
       expect(RepeatSchedule.describe(RepeatSchedule.once), 'Once');
-      expect(RepeatSchedule.describe(RepeatSchedule.daily), 'Every day');
-      expect(RepeatSchedule.describe(RepeatSchedule.weekdays), 'Weekdays');
-      expect(RepeatSchedule.describe(RepeatSchedule.weekends), 'Weekends');
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.daily),
+        'Once per day · every day',
+      );
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.weekdays),
+        'Once per day · weekdays',
+      );
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.weekends),
+        'Once per day · weekends',
+      );
     });
 
     test('a single day reads as a weekly repeat', () {
-      expect(RepeatSchedule.describe({2}), 'Every Tuesday');
-      expect(RepeatSchedule.describe({7}), 'Every Sunday');
+      expect(RepeatSchedule.describe({2}), 'Once per day · Tuesday');
+      expect(RepeatSchedule.describe({7}), 'Once per day · Sunday');
     });
 
     test('an arbitrary set lists its days in week order', () {
       // Deliberately out of order going in: the set has no order of its own,
       // so the label has to impose one or it changes between rebuilds.
-      expect(RepeatSchedule.describe({5, 1, 3}), 'Mon, Wed, Fri');
+      expect(RepeatSchedule.describe({5, 1, 3}), 'Once per day · Mon, Wed, Fri');
     });
   });
 
@@ -177,7 +186,10 @@ void main() {
       expect(restored.isNotificationOnly, isTrue);
       expect(restored.activeWindow, const ActiveTimeWindow(startMinute: 960, endMinute: 1140));
       expect(restored.triggerOnEntry, 2);
-      expect(restored.scheduleSummary, 'Weekdays, 16:00 to 19:00, 2nd arrival');
+      expect(
+        restored.scheduleSummary,
+        'Once per day · weekdays, 16:00 to 19:00, 2nd arrival',
+      );
     });
 
     test('legacy JSON defaults to alarm mode, any time, and 1st arrival', () {
@@ -204,6 +216,110 @@ void main() {
       expect(formatArrivalOrdinal(3), '3rd');
       expect(formatArrivalOrdinal(4), '4th');
       expect(formatArrivalOrdinal(11), '11th');
+    });
+  });
+
+  group('everyEntry Always mode', () {
+    test('describe pairs frequency with the day filter', () {
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.daily, everyEntry: true),
+        'Always · every day',
+      );
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.weekdays, everyEntry: true),
+        'Always · weekdays',
+      );
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.weekdays, everyEntry: false),
+        'Once per day · weekdays',
+      );
+      expect(RepeatSchedule.describe(RepeatSchedule.once, everyEntry: false), 'Once');
+      // Legacy Always with cleared days reads as every day.
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.once, everyEntry: true),
+        'Always · every day',
+      );
+    });
+
+    test('round-trips everyEntry and keeps the day filter in JSON', () {
+      final original = _alarm().copyWith(
+        everyEntry: true,
+        repeatDays: RepeatSchedule.weekdays,
+        triggerOnEntry: 3,
+      );
+      final json = original.toJson();
+      expect(json['everyEntry'], isTrue);
+      expect(json['repeatDays'], [1, 2, 3, 4, 5]);
+      expect(json.containsKey('triggerOnEntry'), isFalse);
+
+      final restored = LocationAlarm.fromJson(json);
+      expect(restored.everyEntry, isTrue);
+      expect(restored.repeatDays, RepeatSchedule.weekdays);
+      expect(restored.triggerOnEntry, 1);
+      expect(restored.repeats, isTrue);
+      expect(restored.scheduleLabel, 'Always · weekdays');
+      expect(restored.scheduleSummary, 'Always · weekdays');
+    });
+
+    test('legacy Always with empty days loads as every day', () {
+      final legacy = {
+        'id': 'legacy-always',
+        'label': 'Shop',
+        'latitude': 23.8103,
+        'longitude': 90.4125,
+        'radiusMeters': 500.0,
+        'isActive': true,
+        'createdAt': '2026-01-01T08:30:00.000Z',
+        'everyEntry': true,
+        'repeatDays': <int>[],
+      };
+      final restored = LocationAlarm.fromJson(legacy);
+      expect(restored.everyEntry, isTrue);
+      expect(restored.repeatDays, RepeatSchedule.daily);
+    });
+
+    test('legacy alarms without everyEntry load as false', () {
+      final restored = LocationAlarm.fromJson(_alarm().toJson());
+      expect(restored.everyEntry, isFalse);
+      expect(restored.repeats, isFalse);
+    });
+
+    test('scheduleSummary omits Nth arrival when everyEntry', () {
+      final alarm = _alarm().copyWith(
+        everyEntry: true,
+        repeatDays: RepeatSchedule.daily,
+        triggerOnEntry: 2,
+        activeWindow: const ActiveTimeWindow(startMinute: 960, endMinute: 1140),
+      );
+      expect(alarm.scheduleSummary, 'Always · every day, 16:00 to 19:00');
+    });
+  });
+
+  group('autoEndOnExit', () {
+    test('defaults to on and omits the key when true', () {
+      final alarm = _alarm();
+      expect(alarm.autoEndOnExit, isTrue);
+      expect(alarm.toJson().containsKey('autoEndOnExit'), isFalse);
+    });
+
+    test('persists false and round-trips', () {
+      final original = _alarm().copyWith(autoEndOnExit: false);
+      final json = original.toJson();
+      expect(json['autoEndOnExit'], isFalse);
+      expect(LocationAlarm.fromJson(json).autoEndOnExit, isFalse);
+    });
+
+    test('legacy JSON without the key loads as on', () {
+      final legacy = {
+        'id': 'legacy-auto',
+        'label': 'Shop',
+        'latitude': 23.8103,
+        'longitude': 90.4125,
+        'radiusMeters': 500.0,
+        'isActive': true,
+        'createdAt': '2026-01-01T08:30:00.000Z',
+      };
+      expect(LocationAlarm.fromJson(legacy).autoEndOnExit, isTrue);
     });
   });
 }

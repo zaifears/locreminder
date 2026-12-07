@@ -1,12 +1,16 @@
 package com.zaifears.locreminder
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 
 /**
  * Full-screen alarm UI. Shows over the lock screen and keeps the display on,
@@ -15,6 +19,16 @@ import android.widget.TextView
  * running when the alarm fires.
  */
 class AlarmActivity : Activity() {
+
+    private val stoppedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AlarmForegroundService.ACTION_STOPPED) {
+                finish()
+            }
+        }
+    }
+
+    private var receiverRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,6 +54,14 @@ class AlarmActivity : Activity() {
             )
             finish()
         }
+
+        ContextCompat.registerReceiver(
+            this,
+            stoppedReceiver,
+            IntentFilter(AlarmForegroundService.ACTION_STOPPED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        receiverRegistered = true
     }
 
     // Launched SINGLE_TOP, so a second arrival while this is already up
@@ -52,6 +74,14 @@ class AlarmActivity : Activity() {
             setIntent(it)
             showLabelFrom(it)
         }
+    }
+
+    override fun onDestroy() {
+        if (receiverRegistered) {
+            unregisterReceiver(stoppedReceiver)
+            receiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     private fun showLabelFrom(source: Intent) {

@@ -22,6 +22,12 @@ data class AlarmEntry(
      */
     val repeatDays: Set<Int> = emptySet(),
     /**
+     * When true, rings on every geofence re-entry (including multiple times
+     * the same day), still limited to [repeatDays] when that set is non-empty.
+     * Ignores [triggerOnEntry] and the once-per-day lock.
+     */
+    val everyEntry: Boolean = false,
+    /**
      * How this alarm alerts the user on arrival: "alarm" (full-screen looping
      * alarm, default) or "notification" (standard dismissible notification).
      */
@@ -37,8 +43,18 @@ data class AlarmEntry(
      * 2 = second entry, etc.).
      */
     val triggerOnEntry: Int = 1,
+    /**
+     * When true, stops a ringing full-screen alarm / clears the arrival
+     * notification once the user leaves this alarm's radius. Default on.
+     */
+    val autoEndOnExit: Boolean = true,
 ) {
-    val repeats: Boolean get() = repeatDays.isNotEmpty()
+    /** Survives after ringing (day schedule or Always), unlike a one-shot. */
+    val repeats: Boolean get() = everyEntry || repeatDays.isNotEmpty()
+
+    /** Day schedules that use the once-per-calendar-day lock. */
+    val locksToOncePerDay: Boolean get() = repeats && !everyEntry
+
     val isNotificationOnly: Boolean get() = alertMode == ALERT_MODE_NOTIFICATION
     val hasTimeWindow: Boolean
         get() = activeStartMinute != null &&
@@ -47,6 +63,7 @@ data class AlarmEntry(
 
     /** Whether this alarm is allowed to ring on [isoWeekday] (1 = Monday). */
     fun ringsOn(isoWeekday: Int): Boolean =
+        // Empty days: one-shot (any day) or legacy Always (treat as every day).
         repeatDays.isEmpty() || isoWeekday in repeatDays
 
     /**
@@ -166,18 +183,33 @@ class AlarmStore(context: Context) {
         val array = JSONArray(raw)
         val entries = (0 until array.length()).map { i ->
             val obj = array.getJSONObject(i)
+            val everyEntry = obj.optBoolean("everyEntry", false)
             AlarmEntry(
                 id = obj.getString("id"),
                 label = obj.getString("label"),
                 latitude = obj.getDouble("latitude"),
                 longitude = obj.getDouble("longitude"),
                 radius = obj.getDouble("radius"),
-                repeatDays = obj.optJSONArray("repeatDays").toWeekdaySet(),
+                repeatDays = obj.optJSONArray("repeatDays").toWeekdaySet().let { days ->
+                    // Legacy Always cleared days — treat as every day.
+                    if (everyEntry && days.isEmpty()) {
+                        setOf(1, 2, 3, 4, 5, 6, 7)
+                    } else {
+                        days
+                    }
+                },
+                everyEntry = everyEntry,
                 alertMode = obj.optString("alertMode", AlarmEntry.ALERT_MODE_ALARM)
                     .ifEmpty { AlarmEntry.ALERT_MODE_ALARM },
                 activeStartMinute = obj.optMinuteOfDay("activeStartMinute"),
                 activeEndMinute = obj.optMinuteOfDay("activeEndMinute"),
-                triggerOnEntry = obj.optInt("triggerOnEntry", 1).coerceIn(1, 10),
+                triggerOnEntry = if (everyEntry) {
+                    1
+                } else {
+                    obj.optInt("triggerOnEntry", 1).coerceIn(1, 10)
+                },
+                // Absent key (legacy / Dart default-on) means true.
+                autoEndOnExit = !obj.has("autoEndOnExit") || obj.optBoolean("autoEndOnExit", true),
             )
         }
 
@@ -213,14 +245,23 @@ class AlarmStore(context: Context) {
             obj.put("latitude", e.latitude)
             obj.put("longitude", e.longitude)
             obj.put("radius", e.radius)
-            obj.put("repeatDays", JSONArray(e.repeatDays.sorted()))
+            obj.put(
+                "repeatDays",
+                JSONArray(e.repeatDays.sorted()),
+            )
+            if (e.everyEntry) {
+                obj.put("everyEntry", true)
+            }
             obj.put("alertMode", e.alertMode)
             if (e.activeStartMinute != null && e.activeEndMinute != null) {
                 obj.put("activeStartMinute", e.activeStartMinute)
                 obj.put("activeEndMinute", e.activeEndMinute)
             }
-            if (e.triggerOnEntry > 1) {
+            if (!e.everyEntry && e.triggerOnEntry > 1) {
                 obj.put("triggerOnEntry", e.triggerOnEntry)
+            }
+            if (!e.autoEndOnExit) {
+                obj.put("autoEndOnExit", false)
             }
             array.put(obj)
         }

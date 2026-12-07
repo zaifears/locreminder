@@ -25,9 +25,11 @@ class PickedLocation {
     required this.longitude,
     required this.radiusMeters,
     required this.repeatDays,
+    this.everyEntry = false,
     this.alertMode = AlertMode.alarm,
     this.activeWindow,
     this.triggerOnEntry = 1,
+    this.autoEndOnExit = true,
   });
 
   final String label;
@@ -35,8 +37,11 @@ class PickedLocation {
   final double longitude;
   final double radiusMeters;
 
-  /// Weekdays the alarm is armed on; empty means once. See [RepeatSchedule].
+  /// Weekdays the alarm is armed on; empty means a one-shot. See [RepeatSchedule].
   final Set<int> repeatDays;
+
+  /// Ring on every geofence re-entry within [repeatDays]; see [LocationAlarm.everyEntry].
+  final bool everyEntry;
 
   /// Full-screen alarm or regular notification.
   final AlertMode alertMode;
@@ -46,6 +51,9 @@ class PickedLocation {
 
   /// Which arrival into the zone triggers the alarm (1 = first entry).
   final int triggerOnEntry;
+
+  /// Stop ringing / clear notification when leaving the radius.
+  final bool autoEndOnExit;
 }
 
 /// Full-screen destination picker: search by name, or drag the map under a
@@ -112,10 +120,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   /// simply means "call it after the place", which [_confirm] resolves.
   final _labelController = TextEditingController();
 
-  Set<int> _repeatDays = RepeatSchedule.once;
+  Set<int> _repeatDays = RepeatSchedule.daily;
+  bool _everyEntry = true;
   AlertMode _alertMode = AlertMode.alarm;
   ActiveTimeWindow? _activeWindow;
   int _triggerOnEntry = 1;
+  bool _autoEndOnExit = true;
   MapStyle _mapStyle = MapStyle.standard;
 
   late LatLng _center = widget.initialCenter;
@@ -181,9 +191,11 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _labelController.text = alarm.label;
       _radius = alarm.radiusMeters;
       _repeatDays = alarm.repeatDays;
+      _everyEntry = alarm.everyEntry;
       _alertMode = alarm.alertMode;
       _activeWindow = alarm.activeWindow;
-      _triggerOnEntry = alarm.triggerOnEntry;
+      _triggerOnEntry = alarm.everyEntry ? 1 : alarm.triggerOnEntry;
+      _autoEndOnExit = alarm.autoEndOnExit;
       _chosenName = alarm.label;
     }
     _resolveAddress();
@@ -505,9 +517,11 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         longitude: _center.longitude,
         radiusMeters: _radius,
         repeatDays: _repeatDays,
+        everyEntry: _everyEntry,
         alertMode: _alertMode,
         activeWindow: _activeWindow,
-        triggerOnEntry: _triggerOnEntry,
+        triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
+        autoEndOnExit: _autoEndOnExit,
       ),
     );
   }
@@ -1008,6 +1022,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     final summary = formatLocalizedSchedule(
       context,
       repeatDays: _repeatDays,
+      everyEntry: _everyEntry,
       activeWindow: _activeWindow,
       triggerOnEntry: _triggerOnEntry,
       includeOnceWhenDefault: true,
@@ -1091,15 +1106,19 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       context,
       ScheduleSelection(
         repeatDays: _repeatDays,
+        everyEntry: _everyEntry,
         activeWindow: _activeWindow,
         triggerOnEntry: _triggerOnEntry,
+        autoEndOnExit: _autoEndOnExit,
       ),
     );
     if (picked == null || !mounted) return;
     setState(() {
       _repeatDays = picked.repeatDays;
+      _everyEntry = picked.everyEntry;
       _activeWindow = picked.activeWindow;
-      _triggerOnEntry = picked.triggerOnEntry;
+      _triggerOnEntry = picked.everyEntry ? 1 : picked.triggerOnEntry;
+      _autoEndOnExit = picked.autoEndOnExit;
     });
   }
 

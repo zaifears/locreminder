@@ -7,7 +7,9 @@ import 'package:latlong2/latlong.dart';
 
 import '../main.dart';
 import '../models/location_alarm.dart';
+import '../data/speed_camera_sets.dart';
 import '../services/alarm_repository.dart';
+import '../services/alarm_set_service.dart';
 import '../services/native_bridge.dart';
 import '../services/offline_maps.dart';
 import '../services/permission_service.dart';
@@ -142,7 +144,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final style = await MapStyleStore.load();
       if (mounted) setState(() => _mapStyle = style);
-      final alarms = await _repository.loadAll();
+      var alarms = await _repository.loadAll();
+      alarms = await _syncEnabledAlarmSetSchedules(alarms);
       if (mounted) setState(() => _alarms = alarms);
       await _reconcileTriggeredAlarms();
       await _refreshRingingState();
@@ -152,6 +155,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  /// Refresh school/corridor schedules on existing catalog alarms after an
+  /// upgrade. Does not create new sites — turn the set on again for those.
+  Future<List<LocationAlarm>> _syncEnabledAlarmSetSchedules(
+    List<LocationAlarm> alarms,
+  ) async {
+    var next = alarms;
+    final touched = <LocationAlarm>[];
+    for (final setId in [
+      SpeedCameraSets.bellevueId,
+      SpeedCameraSets.seattleId,
+    ]) {
+      final change = AlarmSetService.refreshSchedules(next, setId);
+      if (change.updated.isEmpty) continue;
+      next = change.alarms;
+      touched.addAll(change.updated);
+    }
+    if (touched.isEmpty) return alarms;
+
+    for (final alarm in touched) {
+      if (!alarm.isActive) continue;
+      try {
+        await _nativeBridge.addAlarm(alarm);
+      } on PlatformException catch (_) {}
+    }
+    await _repository.saveAll(next);
+    return next;
   }
 
   Future<void> _refreshPermissions() async {
@@ -305,11 +336,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// the map, which is a request to type — so the keyboard comes up with the
   /// screen rather than waiting for a second tap on a field the user has in
   /// effect already tapped.
+  ///
+  /// The pin starts at the centre of the home map's current view, not at GPS,
+  /// so panning the map first is how you aim the new alarm.
   Future<void> _addAlarm({bool fromSearch = false}) async {
+    LatLng viewCenter;
+    try {
+      viewCenter = _mapController.camera.center;
+    } catch (_) {
+      viewCenter = _initialPosition;
+    }
+
     final picked = await Navigator.of(context).push<PickedLocation>(
       MaterialPageRoute(
         builder: (_) => LocationPickerScreen(
-          initialCenter: _userLocation ?? _initialPosition,
+          initialCenter: viewCenter,
           autofocusSearch: fromSearch,
           travelSpeed: _userSpeed,
         ),
@@ -326,9 +367,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       isActive: true,
       createdAt: DateTime.now(),
       repeatDays: picked.repeatDays,
+      everyEntry: picked.everyEntry,
       alertMode: picked.alertMode,
       activeWindow: picked.activeWindow,
-      triggerOnEntry: picked.triggerOnEntry,
+      triggerOnEntry: picked.everyEntry ? 1 : picked.triggerOnEntry,
+      autoEndOnExit: picked.autoEndOnExit,
     );
 
     final registered = await _register(alarm);
@@ -352,6 +395,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: alarm.repeatDays,
+      everyEntry: alarm.everyEntry,
       activeWindow: alarm.activeWindow,
       triggerOnEntry: alarm.triggerOnEntry,
     );
@@ -385,6 +429,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _notify('Could not set alarm: ${e.message ?? e.code}', seconds: 5);
       return false;
     }
+  }
+
+  /// Turns a predefined speed-camera set on or off from the drawer.
+  Future<bool> _toggleAlarmSet(String setId, bool enable) async {
+    final title = SpeedCameraSets.titleFor(setId);
+    if (enable) {
+      var seq = 0;
+      final base = DateTime.now().microsecondsSinceEpoch;
+      final change = AlarmSetService.enable(
+        _alarms,
+        setId,
+        newId: () => '${base}_${seq++}',
+      );
+      if (change.added.isEmpty && change.updated.isEmpty) {
+        _notify('$title already on');
+        return true;
+      }
+
+      final registered = <LocationAlarm>[];
+      for (final alarm in [...change.added, ...change.updated]) {
+        final ok = await _register(alarm);
+        if (!ok) {
+          for (final done in registered) {
+            try {
+              await _nativeBridge.removeAlarm(done.id);
+            } on PlatformException catch (_) {}
+          }
+          return false;
+        }
+        registered.add(alarm);
+      }
+      if (!mounted) return false;
+
+      setState(() => _alarms = change.alarms);
+      await _repository.saveAll(_alarms);
+      await _syncLocationWatch();
+      for (final alarm in change.added) {
+        unawaited(_saveOfflineArea(alarm));
+      }
+      final parts = <String>[
+        if (change.added.isNotEmpty) 'Added ${change.added.length}',
+        if (change.updated.isNotEmpty) 'updated ${change.updated.length}',
+      ];
+      _notify('${parts.join(', ')} $title');
+      return true;
+    }
+
+    final change = AlarmSetService.disable(_alarms, setId);
+    if (change.removed.isEmpty) {
+      _notify('$title already off');
+      return true;
+    }
+
+    for (final alarm in change.removed) {
+      try {
+        await _nativeBridge.removeAlarm(alarm.id);
+      } on PlatformException catch (_) {}
+    }
+    if (!mounted) return false;
+
+    setState(() => _alarms = change.alarms);
+    await _repository.saveAll(_alarms);
+    await _syncLocationWatch();
+    _notify('Removed ${change.removed.length} $title');
+    return true;
   }
 
   Future<void> _toggleAlarm(LocationAlarm alarm) async {
@@ -460,10 +569,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       longitude: picked.longitude,
       radiusMeters: picked.radiusMeters,
       repeatDays: picked.repeatDays,
+      everyEntry: picked.everyEntry,
       alertMode: picked.alertMode,
       activeWindow: picked.activeWindow,
       clearActiveWindow: picked.activeWindow == null,
-      triggerOnEntry: picked.triggerOnEntry,
+      triggerOnEntry: picked.everyEntry ? 1 : picked.triggerOnEntry,
+      autoEndOnExit: picked.autoEndOnExit,
     );
 
     // Nothing changed — no work to do.
@@ -473,6 +584,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         updated.radiusMeters == alarm.radiusMeters &&
         updated.alertMode == alarm.alertMode &&
         updated.activeWindow == alarm.activeWindow &&
+        updated.everyEntry == alarm.everyEntry &&
+        updated.autoEndOnExit == alarm.autoEndOnExit &&
         updated.triggerOnEntry == alarm.triggerOnEntry &&
         updated.repeatDays.length == alarm.repeatDays.length &&
         updated.repeatDays.containsAll(alarm.repeatDays)) {
@@ -514,6 +627,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: updated.repeatDays,
+      everyEntry: updated.everyEntry,
       activeWindow: updated.activeWindow,
       triggerOnEntry: updated.triggerOnEntry,
     );
@@ -607,6 +721,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             rotate: true,
             child: GestureDetector(
               onTap: () => _showAlarmPreview(alarm),
+              onLongPress: () => _editAlarm(alarm),
               child: MapPin(
                 size: 44,
                 color: alarm.isActive
@@ -701,7 +816,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     return Scaffold(
-      drawer: const AppDrawer(),
+      drawer: AppDrawer(
+        alarms: _alarms,
+        onAlarmSetToggle: _toggleAlarmSet,
+      ),
       body: Builder(
         builder: (context) => Stack(
           children: [
@@ -1138,6 +1256,7 @@ class _AlarmCard extends StatelessWidget {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: alarm.repeatDays,
+      everyEntry: alarm.everyEntry,
       activeWindow: alarm.activeWindow,
       triggerOnEntry: alarm.triggerOnEntry,
     );
