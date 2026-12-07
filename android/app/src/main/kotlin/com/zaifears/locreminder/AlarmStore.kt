@@ -22,6 +22,11 @@ data class AlarmEntry(
      */
     val repeatDays: Set<Int> = emptySet(),
     /**
+     * When true, rings on every geofence re-entry (including multiple times
+     * the same day). Ignores [triggerOnEntry] and the once-per-day lock.
+     */
+    val everyEntry: Boolean = false,
+    /**
      * How this alarm alerts the user on arrival: "alarm" (full-screen looping
      * alarm, default) or "notification" (standard dismissible notification).
      */
@@ -38,7 +43,12 @@ data class AlarmEntry(
      */
     val triggerOnEntry: Int = 1,
 ) {
-    val repeats: Boolean get() = repeatDays.isNotEmpty()
+    /** Survives after ringing (day schedule or Always), unlike a one-shot. */
+    val repeats: Boolean get() = everyEntry || repeatDays.isNotEmpty()
+
+    /** Day schedules that use the once-per-calendar-day lock. */
+    val locksToOncePerDay: Boolean get() = repeats && !everyEntry
+
     val isNotificationOnly: Boolean get() = alertMode == ALERT_MODE_NOTIFICATION
     val hasTimeWindow: Boolean
         get() = activeStartMinute != null &&
@@ -47,7 +57,7 @@ data class AlarmEntry(
 
     /** Whether this alarm is allowed to ring on [isoWeekday] (1 = Monday). */
     fun ringsOn(isoWeekday: Int): Boolean =
-        repeatDays.isEmpty() || isoWeekday in repeatDays
+        everyEntry || repeatDays.isEmpty() || isoWeekday in repeatDays
 
     /**
      * Whether [minuteOfDay] (0..1439) falls inside this alarm's active window.
@@ -166,18 +176,28 @@ class AlarmStore(context: Context) {
         val array = JSONArray(raw)
         val entries = (0 until array.length()).map { i ->
             val obj = array.getJSONObject(i)
+            val everyEntry = obj.optBoolean("everyEntry", false)
             AlarmEntry(
                 id = obj.getString("id"),
                 label = obj.getString("label"),
                 latitude = obj.getDouble("latitude"),
                 longitude = obj.getDouble("longitude"),
                 radius = obj.getDouble("radius"),
-                repeatDays = obj.optJSONArray("repeatDays").toWeekdaySet(),
+                repeatDays = if (everyEntry) {
+                    emptySet()
+                } else {
+                    obj.optJSONArray("repeatDays").toWeekdaySet()
+                },
+                everyEntry = everyEntry,
                 alertMode = obj.optString("alertMode", AlarmEntry.ALERT_MODE_ALARM)
                     .ifEmpty { AlarmEntry.ALERT_MODE_ALARM },
                 activeStartMinute = obj.optMinuteOfDay("activeStartMinute"),
                 activeEndMinute = obj.optMinuteOfDay("activeEndMinute"),
-                triggerOnEntry = obj.optInt("triggerOnEntry", 1).coerceIn(1, 10),
+                triggerOnEntry = if (everyEntry) {
+                    1
+                } else {
+                    obj.optInt("triggerOnEntry", 1).coerceIn(1, 10)
+                },
             )
         }
 
@@ -213,13 +233,19 @@ class AlarmStore(context: Context) {
             obj.put("latitude", e.latitude)
             obj.put("longitude", e.longitude)
             obj.put("radius", e.radius)
-            obj.put("repeatDays", JSONArray(e.repeatDays.sorted()))
+            obj.put(
+                "repeatDays",
+                JSONArray(if (e.everyEntry) emptyList() else e.repeatDays.sorted()),
+            )
+            if (e.everyEntry) {
+                obj.put("everyEntry", true)
+            }
             obj.put("alertMode", e.alertMode)
             if (e.activeStartMinute != null && e.activeEndMinute != null) {
                 obj.put("activeStartMinute", e.activeStartMinute)
                 obj.put("activeEndMinute", e.activeEndMinute)
             }
-            if (e.triggerOnEntry > 1) {
+            if (!e.everyEntry && e.triggerOnEntry > 1) {
                 obj.put("triggerOnEntry", e.triggerOnEntry)
             }
             array.put(obj)

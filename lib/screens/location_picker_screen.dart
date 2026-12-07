@@ -25,6 +25,7 @@ class PickedLocation {
     required this.longitude,
     required this.radiusMeters,
     required this.repeatDays,
+    this.everyEntry = false,
     this.alertMode = AlertMode.alarm,
     this.activeWindow,
     this.triggerOnEntry = 1,
@@ -37,6 +38,9 @@ class PickedLocation {
 
   /// Weekdays the alarm is armed on; empty means once. See [RepeatSchedule].
   final Set<int> repeatDays;
+
+  /// Ring on every geofence re-entry; see [LocationAlarm.everyEntry].
+  final bool everyEntry;
 
   /// Full-screen alarm or regular notification.
   final AlertMode alertMode;
@@ -113,6 +117,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   final _labelController = TextEditingController();
 
   Set<int> _repeatDays = RepeatSchedule.once;
+  bool _everyEntry = false;
   AlertMode _alertMode = AlertMode.alarm;
   ActiveTimeWindow? _activeWindow;
   int _triggerOnEntry = 1;
@@ -181,9 +186,10 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _labelController.text = alarm.label;
       _radius = alarm.radiusMeters;
       _repeatDays = alarm.repeatDays;
+      _everyEntry = alarm.everyEntry;
       _alertMode = alarm.alertMode;
       _activeWindow = alarm.activeWindow;
-      _triggerOnEntry = alarm.triggerOnEntry;
+      _triggerOnEntry = alarm.everyEntry ? 1 : alarm.triggerOnEntry;
       _chosenName = alarm.label;
     }
     _resolveAddress();
@@ -505,9 +511,10 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         longitude: _center.longitude,
         radiusMeters: _radius,
         repeatDays: _repeatDays,
+        everyEntry: _everyEntry,
         alertMode: _alertMode,
         activeWindow: _activeWindow,
-        triggerOnEntry: _triggerOnEntry,
+        triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
       ),
     );
   }
@@ -1008,6 +1015,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     final summary = formatLocalizedSchedule(
       context,
       repeatDays: _repeatDays,
+      everyEntry: _everyEntry,
       activeWindow: _activeWindow,
       triggerOnEntry: _triggerOnEntry,
       includeOnceWhenDefault: true,
@@ -1091,6 +1099,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       context,
       ScheduleSelection(
         repeatDays: _repeatDays,
+        everyEntry: _everyEntry,
         activeWindow: _activeWindow,
         triggerOnEntry: _triggerOnEntry,
       ),
@@ -1098,8 +1107,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     if (picked == null || !mounted) return;
     setState(() {
       _repeatDays = picked.repeatDays;
+      _everyEntry = picked.everyEntry;
       _activeWindow = picked.activeWindow;
-      _triggerOnEntry = picked.triggerOnEntry;
+      _triggerOnEntry = picked.everyEntry ? 1 : picked.triggerOnEntry;
     });
   }
 

@@ -252,7 +252,7 @@ class LocationWatchService : Service() {
         val scheduledToday = allEntries.filter { entry ->
             val (effWeekday, effDate) = entry.effectiveDay(now)
             entry.ringsOn(effWeekday) &&
-                !(entry.repeats && arrivalState.hasRungToday(entry.id, effDate))
+                !(entry.locksToOncePerDay && arrivalState.hasRungToday(entry.id, effDate))
         }
         val activeNow = scheduledToday.filter {
             it.isApproachingOrWithinWindow(nowMinute)
@@ -657,12 +657,14 @@ class LocationWatchService : Service() {
                     } else if (!entry.isWithinTimeWindow(nowMinute)) {
                         Log.i(TAG, "Inside ${entry.label} but outside active time window")
                         arrivalState.suppressUntilExit(entry.id)
-                    } else if (entry.repeats && arrivalState.hasRungToday(entry.id, effDate)) {
+                    } else if (entry.locksToOncePerDay &&
+                        arrivalState.hasRungToday(entry.id, effDate)
+                    ) {
                         Log.i(TAG, "${entry.label} already rang today")
                         arrivalState.suppressUntilExit(entry.id)
                     } else if (arrivalState.shouldSuppress(entry.id)) {
                         Log.i(TAG, "Inside ${entry.label} but not arrived; awaiting exit")
-                    } else if (entry.triggerOnEntry > 1) {
+                    } else if (!entry.everyEntry && entry.triggerOnEntry > 1) {
                         val count = arrivalState.recordEntry(entry.id, effDate)
                         if (count < entry.triggerOnEntry) {
                             Log.i(
@@ -766,7 +768,7 @@ class LocationWatchService : Service() {
             val (effWeekday, effDate) = entry.effectiveDay(now)
             if (!entry.ringsOn(effWeekday)) continue
             if (!entry.isApproachingOrWithinWindow(nowMinute)) continue
-            if (entry.repeats && arrivalState.hasRungToday(entry.id, effDate)) continue
+            if (entry.locksToOncePerDay && arrivalState.hasRungToday(entry.id, effDate)) continue
 
             val distance = distanceBetween(location, entry)
             // Measure time to cross the *near* arrival perimeter (plus a small
@@ -821,7 +823,9 @@ class LocationWatchService : Service() {
         }
 
         if (entry.repeats) {
-            arrivalState.markRungToday(entry.id, effectiveDate)
+            if (entry.locksToOncePerDay) {
+                arrivalState.markRungToday(entry.id, effectiveDate)
+            }
             arrivalState.suppressUntilExit(entry.id)
         }
 
@@ -838,10 +842,8 @@ class LocationWatchService : Service() {
         if (!entry.repeats && !othersArmed) {
             stopWatching()
         } else if (entry.repeats) {
-            // A repeating alarm just completed for today. If no other active
-            // alarms are scheduled to ring for the rest of today, stand down
-            // into dormancy immediately rather than polling GPS every 10s until
-            // the next watchdog check.
+            // Day schedules may stand down for the rest of today. Always-mode
+            // alarms must keep watching for the next exit/re-entry.
             applyTodaysSchedule()
         }
     }

@@ -21,13 +21,15 @@ String formatLocalizedSchedule(
   required Set<int> repeatDays,
   required ActiveTimeWindow? activeWindow,
   required int triggerOnEntry,
+  bool everyEntry = false,
   bool includeOnceWhenDefault = false,
 }) {
   final parts = <String>[
-    if (repeatDays.isNotEmpty || includeOnceWhenDefault)
-      RepeatSchedule.describe(repeatDays),
+    if (everyEntry || repeatDays.isNotEmpty || includeOnceWhenDefault)
+      RepeatSchedule.describe(repeatDays, everyEntry: everyEntry),
     if (activeWindow != null) formatLocalizedTimeWindow(context, activeWindow),
-    if (triggerOnEntry > 1) '${formatArrivalOrdinal(triggerOnEntry)} arrival',
+    if (!everyEntry && triggerOnEntry > 1)
+      '${formatArrivalOrdinal(triggerOnEntry)} arrival',
   ];
   return parts.join(', ');
 }
@@ -36,11 +38,13 @@ String formatLocalizedSchedule(
 class ScheduleSelection {
   const ScheduleSelection({
     required this.repeatDays,
+    this.everyEntry = false,
     this.activeWindow,
     this.triggerOnEntry = 1,
   });
 
   final Set<int> repeatDays;
+  final bool everyEntry;
   final ActiveTimeWindow? activeWindow;
   final int triggerOnEntry;
 }
@@ -129,15 +133,19 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
   static const _defaultEndMinute = 19 * 60; // 19:00
 
   late final Set<int> _days = widget.initial.repeatDays.toSet();
+  late bool _everyEntry = widget.initial.everyEntry;
   late bool _limitTime = widget.initial.activeWindow != null;
   late int _startMinute =
       widget.initial.activeWindow?.startMinute ?? _defaultStartMinute;
   late int _endMinute =
       widget.initial.activeWindow?.endMinute ?? _defaultEndMinute;
-  late int _triggerOnEntry = widget.initial.triggerOnEntry;
+  late int _triggerOnEntry = widget.initial.everyEntry
+      ? 1
+      : widget.initial.triggerOnEntry;
 
   void _toggleDay(int day) {
     setState(() {
+      _everyEntry = false;
       if (!_days.remove(day)) _days.add(day);
     });
   }
@@ -170,9 +178,10 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
         : null;
     Navigator.of(context).pop(
       ScheduleSelection(
-        repeatDays: _days,
+        repeatDays: _everyEntry ? RepeatSchedule.once : _days,
+        everyEntry: _everyEntry,
         activeWindow: window,
-        triggerOnEntry: _triggerOnEntry,
+        triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
       ),
     );
   }
@@ -180,8 +189,9 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final isOnce = _days.isEmpty;
-    final isDaily = RepeatSchedule.setEquals(_days, RepeatSchedule.daily);
+    final isOnce = !_everyEntry && _days.isEmpty;
+    final isDaily =
+        !_everyEntry && RepeatSchedule.setEquals(_days, RepeatSchedule.daily);
     final invalidSameTime = _limitTime && _startMinute == _endMinute;
 
     return SafeArea(
@@ -195,8 +205,9 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
               Text('Schedule', style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'A repeating alarm rings once each day it is set for, and stays '
-                'armed afterwards. A one-off deletes itself once it has rung.',
+                'Always rings every time you enter the area. A day schedule '
+                'rings once each day it is set for. A one-off deletes itself '
+                'once it has rung.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -207,7 +218,25 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                 leading: Icon(Icons.looks_one_outlined, color: scheme.primary),
                 title: const Text('Once'),
                 trailing: isOnce ? Icon(Icons.check, color: scheme.primary) : null,
-                onTap: () => setState(() => _days.clear()),
+                onTap: () => setState(() {
+                  _everyEntry = false;
+                  _days.clear();
+                }),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.repeat, color: scheme.primary),
+                title: const Text('Always'),
+                subtitle: const Text(
+                  'Rings on every arrival, including more than once a day.',
+                ),
+                trailing:
+                    _everyEntry ? Icon(Icons.check, color: scheme.primary) : null,
+                onTap: () => setState(() {
+                  _everyEntry = true;
+                  _days.clear();
+                  _triggerOnEntry = 1;
+                }),
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -215,6 +244,7 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                 title: const Text('Every day'),
                 trailing: isDaily ? Icon(Icons.check, color: scheme.primary) : null,
                 onTap: () => setState(() {
+                  _everyEntry = false;
                   _days
                     ..clear()
                     ..addAll(RepeatSchedule.daily);
@@ -236,7 +266,7 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                   for (var day = 1; day <= 7; day++)
                     FilterChip(
                       label: Text(RepeatSchedule.shortName(day)),
-                      selected: _days.contains(day),
+                      selected: !_everyEntry && _days.contains(day),
                       onSelected: (_) => _toggleDay(day),
                     ),
                 ],
@@ -295,38 +325,40 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                     ),
                   ),
               ],
-              const Divider(height: 28),
-              Text(
-                'Trigger on arrival',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var n = 1; n <= 5; n++)
-                    ChoiceChip(
-                      label: Text(formatArrivalOrdinal(n)),
-                      selected: _triggerOnEntry == n,
-                      onSelected: (_) => setState(() => _triggerOnEntry = n),
-                    ),
-                ],
-              ),
-              if (_triggerOnEntry > 1)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    'Skips earlier visits today and triggers on your '
-                    '${formatArrivalOrdinal(_triggerOnEntry)} arrival in this area.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
+              if (!_everyEntry) ...[
+                const Divider(height: 28),
+                Text(
+                  'Trigger on arrival',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                 ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (var n = 1; n <= 5; n++)
+                      ChoiceChip(
+                        label: Text(formatArrivalOrdinal(n)),
+                        selected: _triggerOnEntry == n,
+                        onSelected: (_) => setState(() => _triggerOnEntry = n),
+                      ),
+                  ],
+                ),
+                if (_triggerOnEntry > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      'Skips earlier visits today and triggers on your '
+                      '${formatArrivalOrdinal(_triggerOnEntry)} arrival in this area.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ),
+              ],
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,

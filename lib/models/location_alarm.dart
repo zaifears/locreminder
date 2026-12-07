@@ -33,7 +33,11 @@ abstract final class RepeatSchedule {
   static String shortName(int day) => _names[day - 1];
 
   /// How to say this schedule in a sentence.
-  static String describe(Set<int> days) {
+  ///
+  /// Pass [everyEntry] true for the Always mode (rings on every geofence
+  /// re-entry). That label wins over [days].
+  static String describe(Set<int> days, {bool everyEntry = false}) {
+    if (everyEntry) return 'Always';
     if (days.isEmpty) return 'Once';
     if (days.length == 7) return 'Every day';
     if (setEquals(days, weekdays)) return 'Weekdays';
@@ -157,6 +161,7 @@ class LocationAlarm {
     required this.isActive,
     required this.createdAt,
     this.repeatDays = RepeatSchedule.once,
+    this.everyEntry = false,
     this.alertMode = AlertMode.alarm,
     this.activeWindow,
     this.triggerOnEntry = 1,
@@ -177,6 +182,11 @@ class LocationAlarm {
   /// Weekdays this alarm is armed on; see [RepeatSchedule].
   final Set<int> repeatDays;
 
+  /// When true, rings on every geofence re-entry (leave then enter), including
+  /// multiple times the same day. Ignores [triggerOnEntry] and the once-per-day
+  /// lock used by weekday schedules.
+  final bool everyEntry;
+
   /// Whether arrival rings a full-screen alarm or posts a regular notification.
   final AlertMode alertMode;
 
@@ -186,18 +196,20 @@ class LocationAlarm {
   /// Which arrival into the zone triggers the alarm (1 = first entry).
   final int triggerOnEntry;
 
-  bool get repeats => repeatDays.isNotEmpty;
+  bool get repeats => everyEntry || repeatDays.isNotEmpty;
   bool get isNotificationOnly => alertMode == AlertMode.notification;
 
-  /// How this alarm's repeat days read in the list.
-  String get scheduleLabel => RepeatSchedule.describe(repeatDays);
+  /// How this alarm's schedule reads in the list.
+  String get scheduleLabel =>
+      RepeatSchedule.describe(repeatDays, everyEntry: everyEntry);
 
-  /// Compact summary of repeat days, active time window, and entry threshold.
+  /// Compact summary of schedule, active time window, and entry threshold.
   String get scheduleSummary {
     final parts = <String>[
-      if (repeats) scheduleLabel,
+      if (everyEntry || repeats) scheduleLabel,
       if (activeWindow != null) activeWindow!.format24h(),
-      if (triggerOnEntry > 1) '${formatArrivalOrdinal(triggerOnEntry)} arrival',
+      if (!everyEntry && triggerOnEntry > 1)
+        '${formatArrivalOrdinal(triggerOnEntry)} arrival',
     ];
     return parts.isEmpty ? '' : parts.join(', ');
   }
@@ -212,6 +224,7 @@ class LocationAlarm {
     double? radiusMeters,
     bool? isActive,
     Set<int>? repeatDays,
+    bool? everyEntry,
     AlertMode? alertMode,
     ActiveTimeWindow? activeWindow,
     bool clearActiveWindow = false,
@@ -226,6 +239,7 @@ class LocationAlarm {
       isActive: isActive ?? this.isActive,
       createdAt: createdAt,
       repeatDays: repeatDays ?? this.repeatDays,
+      everyEntry: everyEntry ?? this.everyEntry,
       alertMode: alertMode ?? this.alertMode,
       activeWindow: clearActiveWindow ? null : (activeWindow ?? this.activeWindow),
       triggerOnEntry: triggerOnEntry ?? this.triggerOnEntry,
@@ -242,36 +256,47 @@ class LocationAlarm {
         'createdAt': createdAt.toIso8601String(),
         // Sorted so an unchanged alarm serialises identically every time,
         // which keeps a rewrite of the list from looking like an edit.
-        'repeatDays': (repeatDays.toList()..sort()),
+        'repeatDays': everyEntry
+            ? const <int>[]
+            : (repeatDays.toList()..sort()),
+        if (everyEntry) 'everyEntry': true,
         'alertMode': alertMode.name,
         if (activeWindow != null) ...{
           'activeStartMinute': activeWindow!.startMinute,
           'activeEndMinute': activeWindow!.endMinute,
         },
-        if (triggerOnEntry > 1) 'triggerOnEntry': triggerOnEntry,
+        if (!everyEntry && triggerOnEntry > 1) 'triggerOnEntry': triggerOnEntry,
       };
 
-  factory LocationAlarm.fromJson(Map<String, dynamic> json) => LocationAlarm(
-        id: json['id'] as String,
-        label: json['label'] as String,
-        latitude: (json['latitude'] as num).toDouble(),
-        longitude: (json['longitude'] as num).toDouble(),
-        radiusMeters: (json['radiusMeters'] as num).toDouble(),
-        isActive: json['isActive'] as bool,
-        createdAt: DateTime.parse(json['createdAt'] as String),
-        // Absent on every alarm saved before repeats existed, which is
-        // exactly what those alarms were: one-shot.
-        repeatDays: RepeatSchedule.sanitize(
-          (json['repeatDays'] as List<dynamic>? ?? const [])
-              .map((d) => (d as num).toInt()),
-        ),
-        alertMode: AlertMode.fromJson(json['alertMode']),
-        activeWindow: ActiveTimeWindow.tryParse(
-          json['activeStartMinute'],
-          json['activeEndMinute'],
-        ),
-        triggerOnEntry: sanitizeTriggerOnEntry(
-          (json['triggerOnEntry'] as num?)?.toInt(),
-        ),
-      );
+  factory LocationAlarm.fromJson(Map<String, dynamic> json) {
+    final everyEntry = json['everyEntry'] == true;
+    return LocationAlarm(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      latitude: (json['latitude'] as num).toDouble(),
+      longitude: (json['longitude'] as num).toDouble(),
+      radiusMeters: (json['radiusMeters'] as num).toDouble(),
+      isActive: json['isActive'] as bool,
+      createdAt: DateTime.parse(json['createdAt'] as String),
+      // Absent on every alarm saved before repeats existed, which is
+      // exactly what those alarms were: one-shot.
+      repeatDays: everyEntry
+          ? RepeatSchedule.once
+          : RepeatSchedule.sanitize(
+              (json['repeatDays'] as List<dynamic>? ?? const [])
+                  .map((d) => (d as num).toInt()),
+            ),
+      everyEntry: everyEntry,
+      alertMode: AlertMode.fromJson(json['alertMode']),
+      activeWindow: ActiveTimeWindow.tryParse(
+        json['activeStartMinute'],
+        json['activeEndMinute'],
+      ),
+      triggerOnEntry: everyEntry
+          ? 1
+          : sanitizeTriggerOnEntry(
+              (json['triggerOnEntry'] as num?)?.toInt(),
+            ),
+    );
+  }
 }

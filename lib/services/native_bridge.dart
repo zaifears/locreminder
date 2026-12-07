@@ -22,11 +22,14 @@ class NativeBridge {
       // Which weekdays it is armed on, 1 = Monday. Empty means fire once and
       // delete. The native side owns this decision because it is the side
       // still running when the alarm goes off.
-      'repeatDays': (alarm.repeatDays.toList()..sort()),
+      'repeatDays': alarm.everyEntry
+          ? const <int>[]
+          : (alarm.repeatDays.toList()..sort()),
+      'everyEntry': alarm.everyEntry,
       'alertMode': alarm.alertMode.name,
       'activeStartMinute': alarm.activeWindow?.startMinute,
       'activeEndMinute': alarm.activeWindow?.endMinute,
-      'triggerOnEntry': alarm.triggerOnEntry,
+      'triggerOnEntry': alarm.everyEntry ? 1 : alarm.triggerOnEntry,
     });
   }
 

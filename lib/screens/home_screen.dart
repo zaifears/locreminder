@@ -326,9 +326,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       isActive: true,
       createdAt: DateTime.now(),
       repeatDays: picked.repeatDays,
+      everyEntry: picked.everyEntry,
       alertMode: picked.alertMode,
       activeWindow: picked.activeWindow,
-      triggerOnEntry: picked.triggerOnEntry,
+      triggerOnEntry: picked.everyEntry ? 1 : picked.triggerOnEntry,
     );
 
     final registered = await _register(alarm);
@@ -352,6 +353,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: alarm.repeatDays,
+      everyEntry: alarm.everyEntry,
       activeWindow: alarm.activeWindow,
       triggerOnEntry: alarm.triggerOnEntry,
     );
@@ -460,10 +462,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       longitude: picked.longitude,
       radiusMeters: picked.radiusMeters,
       repeatDays: picked.repeatDays,
+      everyEntry: picked.everyEntry,
       alertMode: picked.alertMode,
       activeWindow: picked.activeWindow,
       clearActiveWindow: picked.activeWindow == null,
-      triggerOnEntry: picked.triggerOnEntry,
+      triggerOnEntry: picked.everyEntry ? 1 : picked.triggerOnEntry,
     );
 
     // Nothing changed — no work to do.
@@ -473,6 +476,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         updated.radiusMeters == alarm.radiusMeters &&
         updated.alertMode == alarm.alertMode &&
         updated.activeWindow == alarm.activeWindow &&
+        updated.everyEntry == alarm.everyEntry &&
         updated.triggerOnEntry == alarm.triggerOnEntry &&
         updated.repeatDays.length == alarm.repeatDays.length &&
         updated.repeatDays.containsAll(alarm.repeatDays)) {
@@ -514,6 +518,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: updated.repeatDays,
+      everyEntry: updated.everyEntry,
       activeWindow: updated.activeWindow,
       triggerOnEntry: updated.triggerOnEntry,
     );
@@ -1138,6 +1143,7 @@ class _AlarmCard extends StatelessWidget {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: alarm.repeatDays,
+      everyEntry: alarm.everyEntry,
       activeWindow: alarm.activeWindow,
       triggerOnEntry: alarm.triggerOnEntry,
     );

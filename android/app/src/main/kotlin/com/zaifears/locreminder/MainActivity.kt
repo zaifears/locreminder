@@ -54,10 +54,15 @@ class MainActivity : FlutterActivity() {
                     val label = call.argument<String>("label") ?: "Destination"
                     // Absent from an older Dart side, and empty is the right
                     // reading of absent: fire once, then delete.
-                    val repeatDays = call.argument<List<Int>>("repeatDays")
-                        ?.filter { it in 1..7 }
-                        ?.toSet()
-                        ?: emptySet()
+                    val everyEntry = call.argument<Boolean>("everyEntry") == true
+                    val repeatDays = if (everyEntry) {
+                        emptySet()
+                    } else {
+                        call.argument<List<Int>>("repeatDays")
+                            ?.filter { it in 1..7 }
+                            ?.toSet()
+                            ?: emptySet()
+                    }
                     val alertMode = when (call.argument<String>("alertMode")) {
                         AlarmEntry.ALERT_MODE_NOTIFICATION -> AlarmEntry.ALERT_MODE_NOTIFICATION
                         else -> AlarmEntry.ALERT_MODE_ALARM
@@ -66,8 +71,11 @@ class MainActivity : FlutterActivity() {
                         ?.takeIf { it in 0 until 24 * 60 }
                     val activeEndMinute = call.argument<Int>("activeEndMinute")
                         ?.takeIf { it in 0 until 24 * 60 }
-                    val triggerOnEntry = (call.argument<Int>("triggerOnEntry") ?: 1)
-                        .coerceIn(1, 10)
+                    val triggerOnEntry = if (everyEntry) {
+                        1
+                    } else {
+                        (call.argument<Int>("triggerOnEntry") ?: 1).coerceIn(1, 10)
+                    }
                     if (id == null || lat == null || lng == null || radius == null) {
                         result.error("INVALID_ARGS", "id, latitude, longitude and radius are required", null)
                     } else {
@@ -92,6 +100,7 @@ class MainActivity : FlutterActivity() {
                                 longitude = lng,
                                 radius = radius,
                                 repeatDays = repeatDays,
+                                everyEntry = everyEntry,
                                 alertMode = alertMode,
                                 activeStartMinute = activeStartMinute,
                                 activeEndMinute = activeEndMinute,

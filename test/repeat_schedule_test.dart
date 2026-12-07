@@ -206,4 +206,49 @@ void main() {
       expect(formatArrivalOrdinal(11), '11th');
     });
   });
+
+  group('everyEntry Always mode', () {
+    test('describe prefers Always over weekday sets', () {
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.daily, everyEntry: true),
+        'Always',
+      );
+      expect(RepeatSchedule.describe(RepeatSchedule.once, everyEntry: true), 'Always');
+    });
+
+    test('round-trips everyEntry and clears day/threshold fields in JSON', () {
+      final original = _alarm().copyWith(
+        everyEntry: true,
+        repeatDays: RepeatSchedule.daily,
+        triggerOnEntry: 3,
+      );
+      final json = original.toJson();
+      expect(json['everyEntry'], isTrue);
+      expect(json['repeatDays'], isEmpty);
+      expect(json.containsKey('triggerOnEntry'), isFalse);
+
+      final restored = LocationAlarm.fromJson(json);
+      expect(restored.everyEntry, isTrue);
+      expect(restored.repeatDays, RepeatSchedule.once);
+      expect(restored.triggerOnEntry, 1);
+      expect(restored.repeats, isTrue);
+      expect(restored.scheduleLabel, 'Always');
+      expect(restored.scheduleSummary, 'Always');
+    });
+
+    test('legacy alarms without everyEntry load as false', () {
+      final restored = LocationAlarm.fromJson(_alarm().toJson());
+      expect(restored.everyEntry, isFalse);
+      expect(restored.repeats, isFalse);
+    });
+
+    test('scheduleSummary omits Nth arrival when everyEntry', () {
+      final alarm = _alarm().copyWith(
+        everyEntry: true,
+        triggerOnEntry: 2,
+        activeWindow: const ActiveTimeWindow(startMinute: 960, endMinute: 1140),
+      );
+      expect(alarm.scheduleSummary, 'Always, 16:00 to 19:00');
+    });
+  });
 }
