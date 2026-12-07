@@ -35,9 +35,11 @@ abstract final class SpeedCameraSets {
     SpeedCameraSite(label: "Bellevue speed: Bellevue Way SE P&R", latitude: 47.585800, longitude: -122.191400),
     SpeedCameraSite(label: "Bellevue speed: Coal Creek Pkwy SE", latitude: 47.555500, longitude: -122.169500),
     SpeedCameraSite(label: "Bellevue speed: 116th Ave NE", latitude: 47.628500, longitude: -122.183800),
-    SpeedCameraSite(label: "Bellevue school: Stevenson/Odle NE 8th", latitude: 47.617224, longitude: -122.150426, isSchoolZone: true),
-    SpeedCameraSite(label: "Bellevue school: Lake Hills SE 8th", latitude: 47.603231, longitude: -122.148732, isSchoolZone: true),
-    SpeedCameraSite(label: "Bellevue school: Sunset W Lake Sammamish", latitude: 47.575000, longitude: -122.104500, isSchoolZone: true),
+    // City designations: WB NE 8th @ 143rd; WB SE 8th @ 143rd Pl; NB WLSP @ 181st.
+    // Coords from Nominatim intersection / block addresses (not school building centroids).
+    SpeedCameraSite(label: "Bellevue school: Stevenson/Odle NE 8th", latitude: 47.617020, longitude: -122.149070, isSchoolZone: true),
+    SpeedCameraSite(label: "Bellevue school: Lake Hills SE 8th", latitude: 47.602720, longitude: -122.149140, isSchoolZone: true),
+    SpeedCameraSite(label: "Bellevue school: Sunset W Lake Sammamish", latitude: 47.570280, longitude: -122.100400, isSchoolZone: true),
   ];
 
   static const List<SpeedCameraSite> seattle = [

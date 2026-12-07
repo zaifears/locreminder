@@ -148,8 +148,12 @@ abstract final class AlarmSetService {
     LocationAlarm alarm,
     SpeedCameraSite site,
   ) {
+    // Keep exact catalog pins on the published camera sites (coords can move
+    // when the catalog is corrected).
     if (site.isSchoolZone) {
       return alarm.copyWith(
+        latitude: site.latitude,
+        longitude: site.longitude,
         repeatDays: RepeatSchedule.weekdays,
         everyEntry: true,
         autoEndOnExit: true,
@@ -158,6 +162,8 @@ abstract final class AlarmSetService {
       );
     }
     return alarm.copyWith(
+      latitude: site.latitude,
+      longitude: site.longitude,
       repeatDays: RepeatSchedule.daily,
       everyEntry: true,
       autoEndOnExit: true,
@@ -167,6 +173,8 @@ abstract final class AlarmSetService {
   }
 
   static bool _scheduleDiffers(LocationAlarm a, LocationAlarm b) =>
+      a.latitude != b.latitude ||
+      a.longitude != b.longitude ||
       a.everyEntry != b.everyEntry ||
       a.autoEndOnExit != b.autoEndOnExit ||
       a.triggerOnEntry != b.triggerOnEntry ||

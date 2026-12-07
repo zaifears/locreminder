@@ -721,6 +721,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             rotate: true,
             child: GestureDetector(
               onTap: () => _showAlarmPreview(alarm),
+              onLongPress: () => _editAlarm(alarm),
               child: MapPin(
                 size: 44,
                 color: alarm.isActive

@@ -109,12 +109,11 @@ void main() {
       expect(arterial.activeWindow, isNull);
     });
 
-    test('refreshSchedules updates existing school windows without adding', () {
+    test('refreshSchedules updates existing school windows and coords', () {
+      final site = SpeedCameraSets.bellevue.firstWhere((s) => s.isSchoolZone);
       final stale = LocationAlarm(
         id: '1',
-        label: SpeedCameraSets.bellevue
-            .firstWhere((s) => s.isSchoolZone)
-            .label,
+        label: site.label,
         latitude: 1,
         longitude: 2,
         radiusMeters: 300,
@@ -131,6 +130,8 @@ void main() {
       expect(change.updated, hasLength(1));
       expect(change.updated.single.repeatDays, RepeatSchedule.weekdays);
       expect(change.updated.single.activeWindow, AlarmSetService.schoolWindow);
+      expect(change.updated.single.latitude, site.latitude);
+      expect(change.updated.single.longitude, site.longitude);
       expect(change.alarms, hasLength(1));
     });
 
