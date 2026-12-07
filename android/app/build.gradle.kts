@@ -45,7 +45,7 @@ android {
 
     defaultConfig {
         applicationId = "com.zaifears.locreminder"
-        minSdk = 23
+        minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
