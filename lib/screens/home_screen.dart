@@ -305,11 +305,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// the map, which is a request to type — so the keyboard comes up with the
   /// screen rather than waiting for a second tap on a field the user has in
   /// effect already tapped.
+  ///
+  /// The pin starts at the centre of the home map's current view, not at GPS,
+  /// so panning the map first is how you aim the new alarm.
   Future<void> _addAlarm({bool fromSearch = false}) async {
+    LatLng viewCenter;
+    try {
+      viewCenter = _mapController.camera.center;
+    } catch (_) {
+      viewCenter = _initialPosition;
+    }
+
     final picked = await Navigator.of(context).push<PickedLocation>(
       MaterialPageRoute(
         builder: (_) => LocationPickerScreen(
-          initialCenter: _userLocation ?? _initialPosition,
+          initialCenter: viewCenter,
           autofocusSearch: fromSearch,
           travelSpeed: _userSpeed,
         ),
