@@ -23,7 +23,8 @@ data class AlarmEntry(
     val repeatDays: Set<Int> = emptySet(),
     /**
      * When true, rings on every geofence re-entry (including multiple times
-     * the same day). Ignores [triggerOnEntry] and the once-per-day lock.
+     * the same day), still limited to [repeatDays] when that set is non-empty.
+     * Ignores [triggerOnEntry] and the once-per-day lock.
      */
     val everyEntry: Boolean = false,
     /**
@@ -62,7 +63,8 @@ data class AlarmEntry(
 
     /** Whether this alarm is allowed to ring on [isoWeekday] (1 = Monday). */
     fun ringsOn(isoWeekday: Int): Boolean =
-        everyEntry || repeatDays.isEmpty() || isoWeekday in repeatDays
+        // Empty days: one-shot (any day) or legacy Always (treat as every day).
+        repeatDays.isEmpty() || isoWeekday in repeatDays
 
     /**
      * Whether [minuteOfDay] (0..1439) falls inside this alarm's active window.
@@ -188,10 +190,13 @@ class AlarmStore(context: Context) {
                 latitude = obj.getDouble("latitude"),
                 longitude = obj.getDouble("longitude"),
                 radius = obj.getDouble("radius"),
-                repeatDays = if (everyEntry) {
-                    emptySet()
-                } else {
-                    obj.optJSONArray("repeatDays").toWeekdaySet()
+                repeatDays = obj.optJSONArray("repeatDays").toWeekdaySet().let { days ->
+                    // Legacy Always cleared days — treat as every day.
+                    if (everyEntry && days.isEmpty()) {
+                        setOf(1, 2, 3, 4, 5, 6, 7)
+                    } else {
+                        days
+                    }
                 },
                 everyEntry = everyEntry,
                 alertMode = obj.optString("alertMode", AlarmEntry.ALERT_MODE_ALARM)
@@ -242,7 +247,7 @@ class AlarmStore(context: Context) {
             obj.put("radius", e.radius)
             obj.put(
                 "repeatDays",
-                JSONArray(if (e.everyEntry) emptyList() else e.repeatDays.sorted()),
+                JSONArray(e.repeatDays.sorted()),
             )
             if (e.everyEntry) {
                 obj.put("everyEntry", true)

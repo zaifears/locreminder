@@ -37,10 +37,10 @@ class PickedLocation {
   final double longitude;
   final double radiusMeters;
 
-  /// Weekdays the alarm is armed on; empty means once. See [RepeatSchedule].
+  /// Weekdays the alarm is armed on; empty means a one-shot. See [RepeatSchedule].
   final Set<int> repeatDays;
 
-  /// Ring on every geofence re-entry; see [LocationAlarm.everyEntry].
+  /// Ring on every geofence re-entry within [repeatDays]; see [LocationAlarm.everyEntry].
   final bool everyEntry;
 
   /// Full-screen alarm or regular notification.
@@ -120,8 +120,8 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   /// simply means "call it after the place", which [_confirm] resolves.
   final _labelController = TextEditingController();
 
-  Set<int> _repeatDays = RepeatSchedule.once;
-  bool _everyEntry = false;
+  Set<int> _repeatDays = RepeatSchedule.daily;
+  bool _everyEntry = true;
   AlertMode _alertMode = AlertMode.alarm;
   ActiveTimeWindow? _activeWindow;
   int _triggerOnEntry = 1;

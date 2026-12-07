@@ -2,6 +2,43 @@ import 'package:flutter/material.dart';
 
 import '../models/location_alarm.dart';
 
+/// How often the alarm may ring within its armed days.
+enum AlarmFrequency {
+  /// Fire once, then delete. Day filter is unused.
+  once,
+
+  /// At most one ring per calendar day on armed days.
+  oncePerDay,
+
+  /// Every geofence re-entry on armed days.
+  always,
+}
+
+extension AlarmFrequencyX on AlarmFrequency {
+  String get label => switch (this) {
+        AlarmFrequency.once => 'Once',
+        AlarmFrequency.oncePerDay => 'Once per day',
+        AlarmFrequency.always => 'Always',
+      };
+
+  String get subtitle => switch (this) {
+        AlarmFrequency.once => 'Rings the next time you arrive, then deletes itself.',
+        AlarmFrequency.oncePerDay =>
+          'Rings at most once each day you arrive on an armed day.',
+        AlarmFrequency.always =>
+          'Rings every time you enter the area on an armed day.',
+      };
+
+  static AlarmFrequency fromAlarm({
+    required bool everyEntry,
+    required Set<int> repeatDays,
+  }) {
+    if (everyEntry) return AlarmFrequency.always;
+    if (repeatDays.isEmpty) return AlarmFrequency.once;
+    return AlarmFrequency.oncePerDay;
+  }
+}
+
 /// Formats [window] using the user's system 12-hour or 24-hour clock format,
 /// e.g. `4:00 PM to 7:00 PM` or `16:00 to 19:00`.
 String formatLocalizedTimeWindow(BuildContext context, ActiveTimeWindow window) {
@@ -53,7 +90,7 @@ class ScheduleSelection {
   final bool autoEndOnExit;
 }
 
-/// Asks when the alarm should trigger: repeat days, optional active time-of-day
+/// Asks when the alarm should trigger: frequency, armed days, optional time
 /// window, and which arrival count triggers it. Returns null if dismissed.
 Future<ScheduleSelection?> showScheduleSheet(
   BuildContext context,
@@ -136,8 +173,27 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
   static const _defaultStartMinute = 16 * 60; // 16:00
   static const _defaultEndMinute = 19 * 60; // 19:00
 
-  late final Set<int> _days = widget.initial.repeatDays.toSet();
-  late bool _everyEntry = widget.initial.everyEntry;
+  late AlarmFrequency _frequency = AlarmFrequencyX.fromAlarm(
+    everyEntry: widget.initial.everyEntry,
+    repeatDays: widget.initial.repeatDays,
+  );
+
+  /// Armed weekdays when frequency is not [AlarmFrequency.once].
+  late final Set<int> _days = () {
+    final initial = widget.initial.repeatDays;
+    if (widget.initial.everyEntry && initial.isEmpty) {
+      return RepeatSchedule.daily.toSet();
+    }
+    if (!widget.initial.everyEntry && initial.isEmpty) {
+      // Opening a one-shot: keep a ready day set for if they switch away.
+      return RepeatSchedule.daily.toSet();
+    }
+    return initial.toSet();
+  }();
+
+  late bool _everyDay =
+      _days.length == 7 || RepeatSchedule.setEquals(_days, RepeatSchedule.daily);
+
   late bool _limitTime = widget.initial.activeWindow != null;
   late int _startMinute =
       widget.initial.activeWindow?.startMinute ?? _defaultStartMinute;
@@ -148,10 +204,25 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
       : widget.initial.triggerOnEntry;
   late bool _autoEndOnExit = widget.initial.autoEndOnExit;
 
+  void _setEveryDay(bool value) {
+    setState(() {
+      _everyDay = value;
+      if (value) {
+        _days
+          ..clear()
+          ..addAll(RepeatSchedule.daily);
+      }
+    });
+  }
+
   void _toggleDay(int day) {
     setState(() {
-      _everyEntry = false;
+      _everyDay = false;
       if (!_days.remove(day)) _days.add(day);
+      // Never leave a repeating schedule with zero days — fall back to today
+      // would be surprising; require at least one selected chip.
+      if (_days.isEmpty) _days.add(day);
+      if (_days.length == 7) _everyDay = true;
     });
   }
 
@@ -181,12 +252,18 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
     final window = _limitTime && _startMinute != _endMinute
         ? ActiveTimeWindow(startMinute: _startMinute, endMinute: _endMinute)
         : null;
+    final everyEntry = _frequency == AlarmFrequency.always;
+    final days = switch (_frequency) {
+      AlarmFrequency.once => RepeatSchedule.once,
+      AlarmFrequency.oncePerDay || AlarmFrequency.always =>
+        _everyDay || _days.isEmpty ? RepeatSchedule.daily : _days.toSet(),
+    };
     Navigator.of(context).pop(
       ScheduleSelection(
-        repeatDays: _everyEntry ? RepeatSchedule.once : _days,
-        everyEntry: _everyEntry,
+        repeatDays: days,
+        everyEntry: everyEntry,
         activeWindow: window,
-        triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
+        triggerOnEntry: everyEntry ? 1 : _triggerOnEntry,
         autoEndOnExit: _autoEndOnExit,
       ),
     );
@@ -195,10 +272,9 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final isOnce = !_everyEntry && _days.isEmpty;
-    final isDaily =
-        !_everyEntry && RepeatSchedule.setEquals(_days, RepeatSchedule.daily);
     final invalidSameTime = _limitTime && _startMinute == _endMinute;
+    final showDays = _frequency != AlarmFrequency.once;
+    final showArrival = _frequency != AlarmFrequency.always;
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -211,72 +287,112 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
               Text('Schedule', style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Always rings every time you enter the area. A day schedule '
-                'rings once each day it is set for. A one-off deletes itself '
-                'once it has rung.',
+                'How often it rings is separate from which days it is armed.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
               ),
-              const SizedBox(height: 8),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.looks_one_outlined, color: scheme.primary),
-                title: const Text('Once'),
-                trailing: isOnce ? Icon(Icons.check, color: scheme.primary) : null,
-                onTap: () => setState(() {
-                  _everyEntry = false;
-                  _days.clear();
-                }),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.repeat, color: scheme.primary),
-                title: const Text('Always'),
-                subtitle: const Text(
-                  'Rings on every arrival, including more than once a day.',
-                ),
-                trailing:
-                    _everyEntry ? Icon(Icons.check, color: scheme.primary) : null,
-                onTap: () => setState(() {
-                  _everyEntry = true;
-                  _days.clear();
-                  _triggerOnEntry = 1;
-                }),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.today_outlined, color: scheme.primary),
-                title: const Text('Every day'),
-                trailing: isDaily ? Icon(Icons.check, color: scheme.primary) : null,
-                onTap: () => setState(() {
-                  _everyEntry = false;
-                  _days
-                    ..clear()
-                    ..addAll(RepeatSchedule.daily);
-                }),
-              ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 16),
               Text(
-                'Or pick the days',
+                'How often',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: scheme.primary,
                       fontWeight: FontWeight.w600,
                     ),
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var day = 1; day <= 7; day++)
-                    FilterChip(
-                      label: Text(RepeatSchedule.shortName(day)),
-                      selected: !_everyEntry && _days.contains(day),
-                      onSelected: (_) => _toggleDay(day),
-                    ),
-                ],
+              const SizedBox(height: 8),
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: 'Frequency',
+                  border: OutlineInputBorder(),
+                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<AlarmFrequency>(
+                    value: _frequency,
+                    isExpanded: true,
+                    items: [
+                      for (final freq in AlarmFrequency.values)
+                        DropdownMenuItem(
+                          value: freq,
+                          child: Text(freq.label),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        _frequency = value;
+                        if (value == AlarmFrequency.always) {
+                          _triggerOnEntry = 1;
+                        }
+                        if (value != AlarmFrequency.once && _days.isEmpty) {
+                          _days.addAll(RepeatSchedule.daily);
+                          _everyDay = true;
+                        }
+                      });
+                    },
+                  ),
+                ),
               ),
+              const SizedBox(height: 6),
+              Text(
+                _frequency.subtitle,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+              if (showDays) ...[
+                const Divider(height: 28),
+                Text(
+                  'Which days',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Armed on these weekdays only.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment<bool>(
+                      value: true,
+                      label: Text('Every day'),
+                      icon: Icon(Icons.date_range, size: 18),
+                    ),
+                    ButtonSegment<bool>(
+                      value: false,
+                      label: Text('Selected days'),
+                      icon: Icon(Icons.edit_calendar_outlined, size: 18),
+                    ),
+                  ],
+                  selected: {_everyDay},
+                  onSelectionChanged: (next) {
+                    if (next.isEmpty) return;
+                    _setEveryDay(next.first);
+                  },
+                ),
+                if (!_everyDay) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (var day = 1; day <= 7; day++)
+                        FilterChip(
+                          label: Text(RepeatSchedule.shortName(day)),
+                          selected: _days.contains(day),
+                          onSelected: (_) => _toggleDay(day),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
               const Divider(height: 28),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -331,7 +447,7 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                     ),
                   ),
               ],
-              if (!_everyEntry) ...[
+              if (showArrival) ...[
                 const Divider(height: 28),
                 Text(
                   'Trigger on arrival',

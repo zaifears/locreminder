@@ -55,13 +55,17 @@ class MainActivity : FlutterActivity() {
                     // Absent from an older Dart side, and empty is the right
                     // reading of absent: fire once, then delete.
                     val everyEntry = call.argument<Boolean>("everyEntry") == true
-                    val repeatDays = if (everyEntry) {
-                        emptySet()
-                    } else {
-                        call.argument<List<Int>>("repeatDays")
-                            ?.filter { it in 1..7 }
-                            ?.toSet()
-                            ?: emptySet()
+                    val parsedDays = call.argument<List<Int>>("repeatDays")
+                        ?.filter { it in 1..7 }
+                        ?.toSet()
+                        ?: emptySet()
+                    // Once keeps empty days. Always / once-per-day with a missing
+                    // day filter default to every day so Always is never unarmed.
+                    val repeatDays = when {
+                        !everyEntry && parsedDays.isEmpty() -> emptySet()
+                        everyEntry && parsedDays.isEmpty() ->
+                            setOf(1, 2, 3, 4, 5, 6, 7)
+                        else -> parsedDays
                     }
                     val alertMode = when (call.argument<String>("alertMode")) {
                         AlarmEntry.ALERT_MODE_NOTIFICATION -> AlarmEntry.ALERT_MODE_NOTIFICATION
