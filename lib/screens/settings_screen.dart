@@ -5,6 +5,7 @@ import '../services/app_version.dart';
 import '../services/offline_maps.dart';
 import '../services/permission_service.dart';
 import '../services/unit_controller.dart';
+import '../widgets/alarm_length_section.dart';
 import '../widgets/alarm_sound_section.dart';
 import 'reliability_screen.dart';
 
@@ -158,6 +159,9 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
           const SizedBox(height: 24),
           const _SectionHeader(label: 'Alarm sound'),
           const AlarmSoundSection(),
+          const SizedBox(height: 24),
+          const _SectionHeader(label: 'Alarm length'),
+          const AlarmLengthSection(),
           const SizedBox(height: 24),
           const _SectionHeader(label: 'Alarm reliability'),
           if (status == null)

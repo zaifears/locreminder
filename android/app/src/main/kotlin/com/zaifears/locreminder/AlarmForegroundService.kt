@@ -137,15 +137,18 @@ class AlarmForegroundService : Service() {
     }
 
     /**
-     * An unattended alarm must not ring forever — if the user misses it
-     * entirely it would drain the battery flat. Ten minutes matches the
-     * wake lock's own timeout.
+     * Schedules a timed cut-off when Settings → Alarm length is 5 / 10 / 15 /
+     * 30 seconds. Geofence and indefinite leave the timer off — those modes
+     * end on leave (geofence) or only when the user presses Stop (indefinite).
      */
     private fun scheduleAutoStop() {
+        autoStopRunnable?.let { handler.removeCallbacks(it) }
+        autoStopRunnable = null
+        val millis = AlarmSettings(this).alarmLengthMillis() ?: return
         autoStopRunnable = Runnable {
-            Log.i(TAG, "Auto-stopping alarm after $AUTO_STOP_MILLIS ms")
+            Log.i(TAG, "Auto-stopping alarm after $millis ms (alarm length)")
             stopAlarm()
-        }.also { handler.postDelayed(it, AUTO_STOP_MILLIS) }
+        }.also { handler.postDelayed(it, millis) }
     }
 
     /**
@@ -228,10 +231,19 @@ class AlarmForegroundService : Service() {
     private fun acquireWakeLock() {
         wakeLock?.let { if (it.isHeld) it.release() }
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val timed = AlarmSettings(this).alarmLengthMillis()
+        // Timed rings only need a short lock. Geofence / indefinite may run
+        // much longer — hold for an hour and refresh whenever we re-enter
+        // startAlarm (e.g. a second arrival folds in).
+        val timeout = if (timed != null) {
+            maxOf(timed + 30_000L, 2 * 60 * 1000L)
+        } else {
+            60 * 60 * 1000L
+        }
         wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "locreminder:AlarmWakeLock",
-        ).apply { acquire(10 * 60 * 1000L) }
+        ).apply { acquire(timeout) }
     }
 
     private fun playAlarmSound() {
@@ -495,7 +507,6 @@ class AlarmForegroundService : Service() {
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_LABEL = "extra_label"
         private const val NOTIFICATION_ID = 4201
-        private const val AUTO_STOP_MILLIS = 10 * 60 * 1000L
 
         var isRinging: Boolean = false
             private set

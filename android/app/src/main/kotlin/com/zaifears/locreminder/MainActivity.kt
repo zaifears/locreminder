@@ -278,8 +278,15 @@ class MainActivity : FlutterActivity() {
                             "uri" to settings.soundUri()?.toString(),
                             "name" to settings.soundName(),
                             "vibrate" to settings.vibrationEnabled(),
+                            "alarmLength" to settings.alarmLength(),
                         ),
                     )
+                }
+                "setAlarmLength" -> {
+                    val length = call.argument<String>("length")
+                        ?: AlarmSettings.DEFAULT_ALARM_LENGTH
+                    AlarmSettings(this).setAlarmLength(length)
+                    result.success(true)
                 }
                 "pickAlarmRingtone" -> startSoundPicker(result, ringtonePicker(), REQUEST_PICK_RINGTONE)
                 "pickAlarmAudioFile" -> startSoundPicker(result, audioFilePicker(), REQUEST_PICK_AUDIO_FILE)
