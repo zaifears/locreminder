@@ -78,16 +78,26 @@ class ScheduleSelection {
     this.everyEntry = false,
     this.activeWindow,
     this.triggerOnEntry = 1,
-    this.autoEndOnExit = true,
   });
 
   final Set<int> repeatDays;
   final bool everyEntry;
   final ActiveTimeWindow? activeWindow;
   final int triggerOnEntry;
+}
 
-  /// Stop the ringing alert / clear the arrival notification on exit.
-  final bool autoEndOnExit;
+/// Alert style plus full-screen ring length returned by [showAlertModeSheet].
+class AlertSelection {
+  const AlertSelection({
+    required this.alertMode,
+    this.alarmLength = AlarmLength.useDefault,
+  });
+
+  final AlertMode alertMode;
+
+  /// Full-screen ring cut-off; ignored when [alertMode] is notification-only.
+  /// [AlarmLength.useDefault] follows Settings → Alarm length.
+  final AlarmLength alarmLength;
 }
 
 /// Asks when the alarm should trigger: frequency, armed days, optional time
@@ -104,59 +114,16 @@ Future<ScheduleSelection?> showScheduleSheet(
   );
 }
 
-/// Lets the user choose between a full-screen alarm and a standard notification.
-Future<AlertMode?> showAlertModeSheet(
+/// Alert style, and for full-screen alarms: ring length (incl. Default).
+Future<AlertSelection?> showAlertModeSheet(
   BuildContext context,
-  AlertMode current,
+  AlertSelection current,
 ) {
-  return showModalBottomSheet<AlertMode>(
+  return showModalBottomSheet<AlertSelection>(
     context: context,
     showDragHandle: true,
-    builder: (context) {
-      final scheme = Theme.of(context).colorScheme;
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text(
-                  'Alert style',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              ListTile(
-                selected: current == AlertMode.alarm,
-                leading: Icon(Icons.alarm, color: scheme.primary),
-                title: const Text('Full-screen alarm'),
-                subtitle: const Text(
-                  'Loops on the alarm channel, sounds on silent, and covers your lock screen.',
-                ),
-                trailing: current == AlertMode.alarm
-                    ? Icon(Icons.check, color: scheme.primary)
-                    : null,
-                onTap: () => Navigator.of(context).pop(AlertMode.alarm),
-              ),
-              ListTile(
-                selected: current == AlertMode.notification,
-                leading: Icon(Icons.notifications_outlined, color: scheme.primary),
-                title: const Text('Notification only'),
-                subtitle: const Text(
-                  'Posts one standard notification and respects silent mode.',
-                ),
-                trailing: current == AlertMode.notification
-                    ? Icon(Icons.check, color: scheme.primary)
-                    : null,
-                onTap: () => Navigator.of(context).pop(AlertMode.notification),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
+    isScrollControlled: true,
+    builder: (context) => _AlertSheet(initial: current),
   );
 }
 
@@ -202,7 +169,6 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
   late int _triggerOnEntry = widget.initial.everyEntry
       ? 1
       : widget.initial.triggerOnEntry;
-  late bool _autoEndOnExit = widget.initial.autoEndOnExit;
 
   void _setEveryDay(bool value) {
     setState(() {
@@ -264,7 +230,6 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
         everyEntry: everyEntry,
         activeWindow: window,
         triggerOnEntry: everyEntry ? 1 : _triggerOnEntry,
-        autoEndOnExit: _autoEndOnExit,
       ),
     );
   }
@@ -481,23 +446,146 @@ class _ScheduleSheetState extends State<_ScheduleSheet> {
                     ),
                   ),
               ],
-              const Divider(height: 28),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Stop when you leave'),
-                subtitle: const Text(
-                  'Ends the ringing alarm or clears the arrival notification '
-                  'once you leave this area.',
-                ),
-                value: _autoEndOnExit,
-                onChanged: (value) => setState(() => _autoEndOnExit = value),
-              ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
                   onPressed: invalidSameTime ? null : _commit,
                   child: const Text('Save schedule'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AlertSheet extends StatefulWidget {
+  const _AlertSheet({required this.initial});
+
+  final AlertSelection initial;
+
+  @override
+  State<_AlertSheet> createState() => _AlertSheetState();
+}
+
+class _AlertSheetState extends State<_AlertSheet> {
+  late AlertMode _mode = widget.initial.alertMode;
+  late AlarmLength _length = widget.initial.alarmLength;
+
+  bool get _isFullScreen => _mode == AlertMode.alarm;
+
+  void _commit() {
+    Navigator.of(context).pop(
+      AlertSelection(
+        alertMode: _mode,
+        alarmLength: _length,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(
+                  'Alert',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              ListTile(
+                selected: _mode == AlertMode.alarm,
+                leading: Icon(Icons.alarm, color: scheme.primary),
+                title: const Text('Full-screen alarm'),
+                subtitle: const Text(
+                  'Loops on the alarm channel, sounds on silent, and covers your lock screen.',
+                ),
+                trailing: _mode == AlertMode.alarm
+                    ? Icon(Icons.check, color: scheme.primary)
+                    : null,
+                onTap: () => setState(() => _mode = AlertMode.alarm),
+              ),
+              ListTile(
+                selected: _mode == AlertMode.notification,
+                leading: Icon(Icons.notifications_outlined, color: scheme.primary),
+                title: const Text('Notification only'),
+                subtitle: const Text(
+                  'Posts one standard notification and respects silent mode.',
+                ),
+                trailing: _mode == AlertMode.notification
+                    ? Icon(Icons.check, color: scheme.primary)
+                    : null,
+                onTap: () => setState(() => _mode = AlertMode.notification),
+              ),
+              if (_isFullScreen) ...[
+                const Divider(height: 24),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text(
+                    'Alarm length',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                      contentPadding:
+                          EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<AlarmLength>(
+                        isExpanded: true,
+                        value: _length,
+                        items: [
+                          for (final option in AlarmLength.perAlarmOptions)
+                            DropdownMenuItem(
+                              value: option,
+                              child: Text(option.label),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() => _length = value);
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                  child: Text(
+                    _length.subtitle,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+              ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: _commit,
+                    child: const Text('Save alert'),
+                  ),
                 ),
               ),
             ],

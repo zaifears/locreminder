@@ -688,7 +688,7 @@ class LocationWatchService : Service() {
                 if (entry.autoEndOnExit) {
                     NotificationHelper.clearReminderNotification(this, entry.id)
                 }
-                if (AlarmSettings(this).shouldStopRingOnGeofenceExit(entry.autoEndOnExit)) {
+                if (entry.shouldStopRingOnGeofenceExit(AlarmSettings(this))) {
                     AlarmForegroundService.stopIfRingingAlarm(this, entry.id)
                 }
             }

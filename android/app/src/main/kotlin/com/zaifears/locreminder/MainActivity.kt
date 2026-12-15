@@ -82,6 +82,10 @@ class MainActivity : FlutterActivity() {
                     }
                     // Absent from older Dart builds → default on.
                     val autoEndOnExit = call.argument<Boolean>("autoEndOnExit") ?: true
+                    val alarmLength = AlarmEntry.sanitizeAlarmLength(
+                        call.argument<String>("alarmLength")
+                            ?: AlarmEntry.ALARM_LENGTH_DEFAULT,
+                    )
                     if (id == null || lat == null || lng == null || radius == null) {
                         result.error("INVALID_ARGS", "id, latitude, longitude and radius are required", null)
                     } else {
@@ -112,6 +116,7 @@ class MainActivity : FlutterActivity() {
                                 activeEndMinute = activeEndMinute,
                                 triggerOnEntry = triggerOnEntry,
                                 autoEndOnExit = autoEndOnExit,
+                                alarmLength = alarmLength,
                             ),
                         )
                         result.success(true)

@@ -48,6 +48,12 @@ data class AlarmEntry(
      * notification once the user leaves this alarm's radius. Default on.
      */
     val autoEndOnExit: Boolean = true,
+    /**
+     * Full-screen ring cut-off: `default` (follow Settings), timed seconds
+     * (`5`/`10`/`15`/`30`), `geofence` (until leave / Stop), or `indefinite`
+     * (Stop only). Ignored for notification-only alerts.
+     */
+    val alarmLength: String = ALARM_LENGTH_DEFAULT,
 ) {
     /** Survives after ringing (day schedule or Always), unlike a one-shot. */
     val repeats: Boolean get() = everyEntry || repeatDays.isNotEmpty()
@@ -60,6 +66,30 @@ data class AlarmEntry(
         get() = activeStartMinute != null &&
             activeEndMinute != null &&
             activeStartMinute != activeEndMinute
+
+    /**
+     * Concrete length after resolving [ALARM_LENGTH_DEFAULT] against
+     * [AlarmSettings].
+     */
+    fun resolvedAlarmLength(settings: AlarmSettings): String {
+        val raw = if (alarmLength == ALARM_LENGTH_DEFAULT) {
+            settings.alarmLength()
+        } else {
+            alarmLength
+        }
+        return AlarmSettings.sanitizeAlarmLength(raw)
+    }
+
+    /** Timed auto-stop delay, or null when the ring should not be cut by a timer. */
+    fun alarmLengthMillis(settings: AlarmSettings): Long? =
+        AlarmSettings.millisForAlarmLength(resolvedAlarmLength(settings))
+
+    /**
+     * Whether leaving the trigger area should end an active full-screen ring.
+     * Only [ALARM_LENGTH_GEOFENCE] (after resolving Default) stops on leave.
+     */
+    fun shouldStopRingOnGeofenceExit(settings: AlarmSettings): Boolean =
+        resolvedAlarmLength(settings) == ALARM_LENGTH_GEOFENCE
 
     /** Whether this alarm is allowed to ring on [isoWeekday] (1 = Monday). */
     fun ringsOn(isoWeekday: Int): Boolean =
@@ -152,8 +182,29 @@ data class AlarmEntry(
     companion object {
         const val ALERT_MODE_ALARM = "alarm"
         const val ALERT_MODE_NOTIFICATION = "notification"
+        const val ALARM_LENGTH_DEFAULT = "default"
+        const val ALARM_LENGTH_5_SEC = "5"
+        const val ALARM_LENGTH_10_SEC = "10"
+        const val ALARM_LENGTH_15_SEC = "15"
+        const val ALARM_LENGTH_30_SEC = "30"
+        const val ALARM_LENGTH_GEOFENCE = "geofence"
+        const val ALARM_LENGTH_INDEFINITE = "indefinite"
         const val DEFAULT_WINDOW_LEAD_MINUTES = 30
         private const val MINUTES_PER_DAY = 24 * 60
+
+        /** Per-alarm stored values, including follow-Settings. */
+        val ALARM_LENGTH_VALUES = setOf(
+            ALARM_LENGTH_DEFAULT,
+            ALARM_LENGTH_5_SEC,
+            ALARM_LENGTH_10_SEC,
+            ALARM_LENGTH_15_SEC,
+            ALARM_LENGTH_30_SEC,
+            ALARM_LENGTH_GEOFENCE,
+            ALARM_LENGTH_INDEFINITE,
+        )
+
+        fun sanitizeAlarmLength(raw: String?): String =
+            if (raw != null && raw in ALARM_LENGTH_VALUES) raw else ALARM_LENGTH_DEFAULT
     }
 }
 
@@ -210,6 +261,10 @@ class AlarmStore(context: Context) {
                 },
                 // Absent key (legacy / Dart default-on) means true.
                 autoEndOnExit = !obj.has("autoEndOnExit") || obj.optBoolean("autoEndOnExit", true),
+                alarmLength = AlarmEntry.sanitizeAlarmLength(
+                    obj.optString("alarmLength", AlarmEntry.ALARM_LENGTH_DEFAULT)
+                        .ifEmpty { AlarmEntry.ALARM_LENGTH_DEFAULT },
+                ),
             )
         }
 
@@ -262,6 +317,9 @@ class AlarmStore(context: Context) {
             }
             if (!e.autoEndOnExit) {
                 obj.put("autoEndOnExit", false)
+            }
+            if (e.alarmLength != AlarmEntry.ALARM_LENGTH_DEFAULT) {
+                obj.put("alarmLength", e.alarmLength)
             }
             array.put(obj)
         }

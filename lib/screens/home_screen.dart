@@ -372,6 +372,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       activeWindow: picked.activeWindow,
       triggerOnEntry: picked.everyEntry ? 1 : picked.triggerOnEntry,
       autoEndOnExit: picked.autoEndOnExit,
+      alarmLength: picked.alarmLength,
     );
 
     final registered = await _register(alarm);
@@ -575,6 +576,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       clearActiveWindow: picked.activeWindow == null,
       triggerOnEntry: picked.everyEntry ? 1 : picked.triggerOnEntry,
       autoEndOnExit: picked.autoEndOnExit,
+      alarmLength: picked.alarmLength,
     );
 
     // Nothing changed — no work to do.
@@ -586,6 +588,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         updated.activeWindow == alarm.activeWindow &&
         updated.everyEntry == alarm.everyEntry &&
         updated.autoEndOnExit == alarm.autoEndOnExit &&
+        updated.alarmLength == alarm.alarmLength &&
         updated.triggerOnEntry == alarm.triggerOnEntry &&
         updated.repeatDays.length == alarm.repeatDays.length &&
         updated.repeatDays.containsAll(alarm.repeatDays)) {

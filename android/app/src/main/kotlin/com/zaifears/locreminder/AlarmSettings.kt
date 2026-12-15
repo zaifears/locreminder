@@ -36,40 +36,25 @@ class AlarmSettings(private val context: Context) {
     fun useMiles(): Boolean = prefs.getBoolean(KEY_USE_MILES, false)
 
     /**
-     * How long a triggered alarm may ring before auto-stopping.
+     * Global default full-screen ring length for alarms set to "default".
      *
-     * Stored as one of [ALARM_LENGTH_VALUES]. Unknown or missing values fall
-     * back to [DEFAULT_ALARM_LENGTH] (geofence — ring until leave / Stop).
+     * Stored as one of [ALARM_LENGTH_VALUES]. Missing / unknown →
+     * [DEFAULT_ALARM_LENGTH] (10 seconds).
      */
     fun alarmLength(): String {
         val raw = prefs.getString(KEY_ALARM_LENGTH, DEFAULT_ALARM_LENGTH)
-        return if (raw != null && raw in ALARM_LENGTH_VALUES) raw else DEFAULT_ALARM_LENGTH
+        return sanitizeAlarmLength(raw)
     }
 
     fun setAlarmLength(value: String) {
-        val stored = if (value in ALARM_LENGTH_VALUES) value else DEFAULT_ALARM_LENGTH
-        prefs.edit().putString(KEY_ALARM_LENGTH, stored).apply()
+        prefs.edit().putString(KEY_ALARM_LENGTH, sanitizeAlarmLength(value)).apply()
     }
 
     /**
-     * Timed auto-stop delay, or null when the ring should not be cut by a
-     * timer ([VALUE_GEOFENCE] / [VALUE_INDEFINITE]).
+     * Timed auto-stop delay for the global default, or null when the ring
+     * should not be cut by a timer (geofence / indefinite).
      */
-    fun alarmLengthMillis(): Long? = when (alarmLength()) {
-        VALUE_5_SEC -> 5_000L
-        VALUE_10_SEC -> 10_000L
-        VALUE_15_SEC -> 15_000L
-        VALUE_30_SEC -> 30_000L
-        else -> null
-    }
-
-    /** Whether leaving the trigger area should end an active ring. */
-    fun shouldStopRingOnGeofenceExit(alarmAutoEndOnExit: Boolean): Boolean =
-        when (alarmLength()) {
-            VALUE_INDEFINITE -> false
-            VALUE_GEOFENCE -> true
-            else -> alarmAutoEndOnExit
-        }
+    fun alarmLengthMillis(): Long? = millisForAlarmLength(alarmLength())
 
     fun setSound(uri: Uri?, name: String?) {
         prefs.edit().apply {
@@ -132,7 +117,8 @@ class AlarmSettings(private val context: Context) {
         const val VALUE_GEOFENCE = "geofence"
         const val VALUE_INDEFINITE = "indefinite"
 
-        const val DEFAULT_ALARM_LENGTH = VALUE_GEOFENCE
+        /** Initial global default when the user has never changed Settings. */
+        const val DEFAULT_ALARM_LENGTH = VALUE_10_SEC
 
         val ALARM_LENGTH_VALUES = setOf(
             VALUE_5_SEC,
@@ -142,6 +128,17 @@ class AlarmSettings(private val context: Context) {
             VALUE_GEOFENCE,
             VALUE_INDEFINITE,
         )
+
+        fun sanitizeAlarmLength(raw: String?): String =
+            if (raw != null && raw in ALARM_LENGTH_VALUES) raw else DEFAULT_ALARM_LENGTH
+
+        fun millisForAlarmLength(length: String): Long? = when (length) {
+            VALUE_5_SEC -> 5_000L
+            VALUE_10_SEC -> 10_000L
+            VALUE_15_SEC -> 15_000L
+            VALUE_30_SEC -> 30_000L
+            else -> null
+        }
 
         /** Best-effort human-readable name for a sound URI. */
         fun displayNameFor(context: Context, uri: Uri): String {

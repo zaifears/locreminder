@@ -30,6 +30,7 @@ class PickedLocation {
     this.activeWindow,
     this.triggerOnEntry = 1,
     this.autoEndOnExit = true,
+    this.alarmLength = AlarmLength.useDefault,
   });
 
   final String label;
@@ -54,6 +55,9 @@ class PickedLocation {
 
   /// Stop ringing / clear notification when leaving the radius.
   final bool autoEndOnExit;
+
+  /// Full-screen ring cut-off; see [LocationAlarm.alarmLength].
+  final AlarmLength alarmLength;
 }
 
 /// Full-screen destination picker: search by name, or drag the map under a
@@ -126,6 +130,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   ActiveTimeWindow? _activeWindow;
   int _triggerOnEntry = 1;
   bool _autoEndOnExit = true;
+  AlarmLength _alarmLength = AlarmLength.useDefault;
   MapStyle _mapStyle = MapStyle.standard;
 
   late LatLng _center = widget.initialCenter;
@@ -196,6 +201,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _activeWindow = alarm.activeWindow;
       _triggerOnEntry = alarm.everyEntry ? 1 : alarm.triggerOnEntry;
       _autoEndOnExit = alarm.autoEndOnExit;
+      _alarmLength = alarm.alarmLength;
       _chosenName = alarm.label;
     }
     _resolveAddress();
@@ -522,6 +528,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         activeWindow: _activeWindow,
         triggerOnEntry: _everyEntry ? 1 : _triggerOnEntry,
         autoEndOnExit: _autoEndOnExit,
+        alarmLength: _alarmLength,
       ),
     );
   }
@@ -1109,7 +1116,6 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         everyEntry: _everyEntry,
         activeWindow: _activeWindow,
         triggerOnEntry: _triggerOnEntry,
-        autoEndOnExit: _autoEndOnExit,
       ),
     );
     if (picked == null || !mounted) return;
@@ -1118,15 +1124,23 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _everyEntry = picked.everyEntry;
       _activeWindow = picked.activeWindow;
       _triggerOnEntry = picked.everyEntry ? 1 : picked.triggerOnEntry;
-      _autoEndOnExit = picked.autoEndOnExit;
     });
   }
 
   Future<void> _pickAlertMode() async {
     _searchFocus.unfocus();
-    final picked = await showAlertModeSheet(context, _alertMode);
+    final picked = await showAlertModeSheet(
+      context,
+      AlertSelection(
+        alertMode: _alertMode,
+        alarmLength: _alarmLength,
+      ),
+    );
     if (picked == null || !mounted) return;
-    setState(() => _alertMode = picked);
+    setState(() {
+      _alertMode = picked.alertMode;
+      _alarmLength = picked.alarmLength;
+    });
   }
 
   Future<void> _pickCustomRadius(DistanceUnit unit) async {

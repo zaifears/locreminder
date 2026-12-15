@@ -28,6 +28,7 @@ class NativeBridge {
       'activeEndMinute': alarm.activeWindow?.endMinute,
       'triggerOnEntry': alarm.everyEntry ? 1 : alarm.triggerOnEntry,
       'autoEndOnExit': alarm.autoEndOnExit,
+      'alarmLength': alarm.alarmLength.value,
     });
   }
 
@@ -133,7 +134,7 @@ class NativeBridge {
     return result ?? const {};
   }
 
-  /// Global ring duration: `5` / `10` / `15` / `30` / `geofence` / `indefinite`.
+  /// Global default ring duration: `5` / `10` / `15` / `30` / `geofence` / `indefinite`.
   Future<void> setAlarmLength(String length) {
     return _channel.invokeMethod<void>('setAlarmLength', {'length': length});
   }
