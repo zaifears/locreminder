@@ -10,6 +10,10 @@ only the universal APK.
 
 | Release | APK | Detections | Report | SHA-256 of the APK |
 |---|---|---|---|---|
+| [`v2.2.1`](https://github.com/zaifears/locreminder/releases/tag/v2.2.1) | `app-release.apk` | 0 / 66 | [report](https://www.virustotal.com/gui/file/40fcf20a089e2c009df2060ec8ad93884ddbcaac42d3871d2e5b9e5a391e7b70) | `40fcf20a089e2c009df2060ec8ad93884ddbcaac42d3871d2e5b9e5a391e7b70` |
+| [`v2.2.1`](https://github.com/zaifears/locreminder/releases/tag/v2.2.1) | `app-armeabi-v7a-release.apk` | 0 / 66 | [report](https://www.virustotal.com/gui/file/c21f3e359cd4d2ea3e4285f7e9b5f79fac654cd5642e16d29db19af65af0323e) | `c21f3e359cd4d2ea3e4285f7e9b5f79fac654cd5642e16d29db19af65af0323e` |
+| [`v2.2.1`](https://github.com/zaifears/locreminder/releases/tag/v2.2.1) | `app-arm64-v8a-release.apk` | 0 / 65 | [report](https://www.virustotal.com/gui/file/13b3dae928ca2cea02e0048744512f7252152e8972b2fa804d50ee364e8650c8) | `13b3dae928ca2cea02e0048744512f7252152e8972b2fa804d50ee364e8650c8` |
+| [`v2.2.1`](https://github.com/zaifears/locreminder/releases/tag/v2.2.1) | `app-x86_64-release.apk` | 0 / 0 | [report](https://www.virustotal.com/gui/file/e6299c216634d57379aaf9304e553c586dd2debc68f2f93c1de7a63502be9e71) | `e6299c216634d57379aaf9304e553c586dd2debc68f2f93c1de7a63502be9e71` |
 | [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/27d09161e918d6d11c7b2b66183e6b3e0c66dcb12224af477680e83701ae141c) | `27d09161e918d6d11c7b2b66183e6b3e0c66dcb12224af477680e83701ae141c` |
 | [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-armeabi-v7a-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/ad21c2121512bdd79b3c734436c67d659f80659cfd5f9c216826481aa7c0f63b) | `ad21c2121512bdd79b3c734436c67d659f80659cfd5f9c216826481aa7c0f63b` |
 | [`v2.2.0`](https://github.com/zaifears/locreminder/releases/tag/v2.2.0) | `app-arm64-v8a-release.apk` | 0 / 67 | [report](https://www.virustotal.com/gui/file/c6ffcd0019c8dac3b34b4d7adf179202b87a572b45c60c9a66397ab280da1822) | `c6ffcd0019c8dac3b34b4d7adf179202b87a572b45c60c9a66397ab280da1822` |
