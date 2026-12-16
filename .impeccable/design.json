@@ -1,14 +1,50 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-08-22T13:00:00Z",
+  "generatedAt": "2026-12-16T05:10:00Z",
   "title": "Design System: LocReminder",
   "extensions": {
     "colorMeta": {
       "primary-seed": {
         "role": "primary",
-        "displayName": "Signal Blue",
+        "displayName": "Signal Blue (Seed)",
         "canonical": "#2563EB",
         "tonalRamp": ["#0a1633", "#12285c", "#1a3a8a", "#2050b8", "#2563eb", "#5a8bf1", "#93b4f6", "#cddffb"]
+      },
+      "signal-blue-light": {
+        "role": "primary",
+        "displayName": "Signal Blue (Light)",
+        "canonical": "#2563EB",
+        "tonalRamp": ["#0a1633", "#12285c", "#1a3a8a", "#2050b8", "#2563eb", "#5a8bf1", "#93b4f6", "#dbeafe"]
+      },
+      "signal-blue-dark": {
+        "role": "primary",
+        "displayName": "Signal Blue (Dark)",
+        "canonical": "#60A5FA",
+        "tonalRamp": ["#0f2447", "#1e3a8a", "#1e40af", "#2563eb", "#60a5fa", "#93c5fd", "#bfdbfe", "#dbeafe"]
+      },
+      "signal-container-light": {
+        "role": "primary",
+        "displayName": "Signal Container (Light)",
+        "canonical": "#BFDBFE",
+        "tonalRamp": ["#1e3a8a", "#1d4ed8", "#3b82f6", "#60a5fa", "#93c5fd", "#bfdbfe", "#dbeafe", "#eff6ff"]
+      },
+      "signal-container-dark": {
+        "role": "primary",
+        "displayName": "Signal Container (Dark)",
+        "canonical": "#1E40AF",
+        "tonalRamp": ["#0c1a3d", "#172554", "#1e3a8a", "#1e40af", "#1d4ed8", "#2563eb", "#3b82f6", "#60a5fa"]
+      },
+      "aside-light": {
+        "role": "tertiary",
+        "displayName": "Slate (Light)",
+        "canonical": "#475569",
+        "tonalRamp": ["#0f172a", "#1e293b", "#334155", "#475569", "#64748b", "#94a3b8", "#cbd5e1", "#e2e8f0"]
+      },
+      "aside-dark": {
+        "role": "tertiary",
+        "displayName": "Slate (Dark)",
+        "canonical": "#94A3B8",
+        "tonalRamp": ["#0f172a", "#1e293b", "#334155", "#475569", "#64748b", "#94a3b8", "#cbd5e1", "#f1f5f9"]
       },
       "user-position": {
         "role": "tertiary",
@@ -26,7 +62,7 @@
     "typographyMeta": {
       "label": {
         "displayName": "Label",
-        "purpose": "Uppercase section markers, tinted Signal Blue. The only uppercase in the system."
+        "purpose": "Section markers such as 'Developer' and 'Credits', tinted Signal Blue. Sentence case, no tracking, never spaced-out capitals."
       },
       "button": {
         "displayName": "Button",
@@ -66,9 +102,9 @@
       "name": "Floating Action Button",
       "kind": "custom",
       "refersTo": "fab",
-      "description": "18px radius rather than a circle, matching the system's rounded-rectangle language. Lives in an end-aligned column over the map.",
+      "description": "18px radius rather than a circle, matching the system's rounded-rectangle language. Surface-filled with Signal Blue glyph so Add alarm remains the sole primary action.",
       "html": "<button class=\"ds-fab\" aria-label=\"Centre on my location\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3M12 19v3M2 12h3M19 12h3\"/></svg></button>",
-      "css": ".ds-fab{display:grid;place-items:center;width:44px;height:44px;border:none;border-radius:18px;background:#dbe6fd;color:#12285c;box-shadow:0 3px 8px rgba(0,0,0,.22);cursor:pointer;transition:box-shadow .15s}.ds-fab:hover{box-shadow:0 5px 14px rgba(0,0,0,.28)}.ds-fab:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
+      "css": ".ds-fab{display:grid;place-items:center;width:48px;height:48px;border:none;border-radius:18px;background:#ffffff;color:#2563eb;box-shadow:0 3px 8px rgba(0,0,0,.22);cursor:pointer;transition:box-shadow .15s}.ds-fab:hover{box-shadow:0 5px 14px rgba(0,0,0,.28)}.ds-fab:focus-visible{outline:2px solid #2563eb;outline-offset:2px}"
     },
     {
       "name": "Card",
@@ -111,10 +147,11 @@
       { "name": "The System Face Rule", "body": "No bundled font ships with this app. The APK is already ~53 MB and the type system gains nothing from a custom face that the platform's own does not already do at every accessibility scale.", "section": "typography" },
       { "name": "The Thumb Column Rule", "body": "Every map control lives in one column at the end edge, aligned to that edge rather than centred against the widest of them. A control the thumb has to hunt for on a moving vehicle has failed.", "section": "layout" },
       { "name": "The Real Shadow Rule", "body": "Every shadow has both an offset and a blur. A zero-offset halo is decoration, and this system has no decoration.", "section": "elevation" },
-      { "name": "The Tip-On-Target Rule", "body": "The pin's point is the coordinate. Any marker change must keep the tip on the anchor, or the alarm appears to be somewhere it is not.", "section": "shapes" }
+      { "name": "The Tip-On-Target Rule", "body": "The pin's point is the coordinate. Any marker change must keep the tip on the anchor, or the alarm appears to be somewhere it is not.", "section": "shapes" },
+      { "name": "The Bounded Camera Rule", "body": "Every map states a minZoom and a maxZoom. flutter_map's only guard on a pinch is a clamp against those two numbers, and leaving them unset makes it a no-op.", "section": "shapes" }
     ],
     "dos": [
-      "Do keep Signal Blue (#2563EB) as the only accent, and derive everything else from the seeded scheme.",
+      "Do keep Signal Blue (#2563EB) as the only accent, and derive every neutral from the seeded scheme. Set the accent roles literally; never assume fromSeed will hand back the colour you gave it.",
       "Do give anything floating over the map a shadow with both offset and blur.",
       "Do keep interactive targets at 48px or more even while spacing stays compact. Density comes from the gaps, never from the targets.",
       "Do let chrome respond to the alarm sheet's drag, not just its end state.",
@@ -127,7 +164,9 @@
       "Don't add a second accent hue without proving it would be confused with Signal Blue if it were not distinct.",
       "Don't bundle a custom font.",
       "Don't centre a column of floating controls whose widest member is an extended button; the small ones end up inset from the edge and read as misaligned.",
-      "Don't cover the OpenStreetMap attribution. Its visibility is a licence condition, not a layout preference."
+      "Don't cover the OpenStreetMap attribution. Its visibility is a licence condition, not a layout preference.",
+      "Don't build a FlutterMap without minZoom and maxZoom. See The Bounded Camera Rule - the omission is a crash, not a looser map.",
+      "Don't filter tiles through tileBuilder. A colour filter is an offscreen buffer; buy one for the layer, not one per tile."
     ]
   }
 }

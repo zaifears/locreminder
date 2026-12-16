@@ -20,13 +20,18 @@ class NativeBridge {
       'radius': alarm.radiusMeters,
       'label': alarm.label,
       // Which weekdays it is armed on, 1 = Monday. Empty means fire once and
-      // delete. The native side owns this decision because it is the side
-      // still running when the alarm goes off.
+      // delete (unless everyEntry is true, in which case it rings on every
+      // crossing on every day). The native side owns this decision because it
+      // is the side still running when the alarm goes off.
       'repeatDays': (alarm.repeatDays.toList()..sort()),
+      'everyEntry': alarm.everyEntry,
       'alertMode': alarm.alertMode.name,
+      'triggerType': alarm.triggerType.name,
       'activeStartMinute': alarm.activeWindow?.startMinute,
       'activeEndMinute': alarm.activeWindow?.endMinute,
-      'triggerOnEntry': alarm.triggerOnEntry,
+      'triggerOnEntry':
+          (alarm.everyEntry || alarm.isExitTrigger) ? 1 : alarm.triggerOnEntry,
+      'autoEndOnExit': alarm.effectiveAutoEndOnExit,
     });
   }
 

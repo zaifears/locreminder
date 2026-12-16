@@ -305,11 +305,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// the map, which is a request to type — so the keyboard comes up with the
   /// screen rather than waiting for a second tap on a field the user has in
   /// effect already tapped.
+  ///
+  /// The pin starts at the centre of the home map's current view, not at GPS,
+  /// so panning the map first is how you aim the new alarm.
   Future<void> _addAlarm({bool fromSearch = false}) async {
+    LatLng viewCenter;
+    try {
+      viewCenter = _mapController.camera.center;
+    } catch (_) {
+      viewCenter = _userLocation ?? _initialPosition;
+    }
+
     final picked = await Navigator.of(context).push<PickedLocation>(
       MaterialPageRoute(
         builder: (_) => LocationPickerScreen(
-          initialCenter: _userLocation ?? _initialPosition,
+          initialCenter: viewCenter,
           autofocusSearch: fromSearch,
           travelSpeed: _userSpeed,
         ),
@@ -326,9 +336,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       isActive: true,
       createdAt: DateTime.now(),
       repeatDays: picked.repeatDays,
+      everyEntry: picked.everyEntry,
       alertMode: picked.alertMode,
+      triggerType: picked.triggerType,
       activeWindow: picked.activeWindow,
       triggerOnEntry: picked.triggerOnEntry,
+      autoEndOnExit: picked.autoEndOnExit,
     );
 
     final registered = await _register(alarm);
@@ -352,17 +365,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: alarm.repeatDays,
+      everyEntry: alarm.everyEntry,
+      triggerType: alarm.triggerType,
       activeWindow: alarm.activeWindow,
       triggerOnEntry: alarm.triggerOnEntry,
     );
     final suffix = scheduleText.isNotEmpty ? ' ($scheduleText)' : '';
-    _notify(
-      alreadyInside
-          ? "Alarm set — but you're already inside this area, so it will ring "
-              'when you leave and come back.'
-          : 'Alarm set for ${alarm.label}$suffix',
-      seconds: alreadyInside ? 5 : 3,
-    );
+    final String notice;
+    final bool warnStartSide;
+    if (alarm.isExitTrigger && here != null && !alreadyInside) {
+      warnStartSide = true;
+      notice = "Alarm set — you're currently outside this area, so it will ring "
+          'after you enter and leave.';
+    } else if (!alarm.isExitTrigger && alreadyInside) {
+      warnStartSide = true;
+      notice = "Alarm set — but you're already inside this area, so it will ring "
+          'when you leave and come back.';
+    } else {
+      warnStartSide = false;
+      notice = 'Alarm set for ${alarm.label}$suffix';
+    }
+    _notify(notice, seconds: warnStartSide ? 5 : 3);
   }
 
   Future<void> _saveOfflineArea(LocationAlarm alarm) async {
@@ -460,10 +483,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       longitude: picked.longitude,
       radiusMeters: picked.radiusMeters,
       repeatDays: picked.repeatDays,
+      everyEntry: picked.everyEntry,
       alertMode: picked.alertMode,
+      triggerType: picked.triggerType,
       activeWindow: picked.activeWindow,
       clearActiveWindow: picked.activeWindow == null,
       triggerOnEntry: picked.triggerOnEntry,
+      autoEndOnExit: picked.autoEndOnExit,
     );
 
     // Nothing changed — no work to do.
@@ -471,9 +497,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         updated.latitude == alarm.latitude &&
         updated.longitude == alarm.longitude &&
         updated.radiusMeters == alarm.radiusMeters &&
+        updated.everyEntry == alarm.everyEntry &&
         updated.alertMode == alarm.alertMode &&
+        updated.triggerType == alarm.triggerType &&
         updated.activeWindow == alarm.activeWindow &&
         updated.triggerOnEntry == alarm.triggerOnEntry &&
+        updated.autoEndOnExit == alarm.autoEndOnExit &&
         updated.repeatDays.length == alarm.repeatDays.length &&
         updated.repeatDays.containsAll(alarm.repeatDays)) {
       return;
@@ -514,17 +543,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: updated.repeatDays,
+      everyEntry: updated.everyEntry,
+      triggerType: updated.triggerType,
       activeWindow: updated.activeWindow,
       triggerOnEntry: updated.triggerOnEntry,
     );
     final suffix = scheduleText.isNotEmpty ? ' ($scheduleText)' : '';
-    _notify(
-      alreadyInside
-          ? "Alarm updated — but you're already inside this area, so it will ring "
-              'when you leave and come back.'
-          : 'Updated ${updated.label}$suffix',
-      seconds: alreadyInside ? 5 : 3,
-    );
+    final String notice;
+    final bool warnStartSide;
+    if (updated.isActive && updated.isExitTrigger && here != null && !alreadyInside) {
+      warnStartSide = true;
+      notice = "Alarm updated — you're currently outside this area, so it will ring "
+          'after you enter and leave.';
+    } else if (!updated.isExitTrigger && alreadyInside) {
+      warnStartSide = true;
+      notice = "Alarm updated — but you're already inside this area, so it will ring "
+          'when you leave and come back.';
+    } else {
+      warnStartSide = false;
+      notice = 'Updated ${updated.label}$suffix';
+    }
+    _notify(notice, seconds: warnStartSide ? 5 : 3);
   }
 
   Future<void> _restoreAlarm(LocationAlarm alarm, int index) async {
@@ -591,28 +630,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .map(
           (alarm) => Marker(
             point: LatLng(alarm.latitude, alarm.longitude),
-            width: 44,
-            height: 44,
+            width: 48,
+            height: 48,
             // Puts the pin's tip on the coordinate. flutter_map's alignment
             // says where the widget sits *relative to the point*:
-            // topCenter places the whole pin above it, so its bottom edge
-            // (the tip) lands on the coordinate. bottomCenter, which this
-            // used to be, hung the pin below the point with its head on the
-            // coordinate, so the tip drifted 44 px off the spot and appeared
-            // to slide across the map on every zoom.
+            // topCenter places the whole box above it, so its bottom edge
+            // lands on the coordinate. Aligning the 44 px pin to bottomCenter
+            // keeps the tip pinned on the exact coordinate while expanding the
+            // hit target to Material's 48×48 dp minimum.
             alignment: Alignment.topCenter,
             // Counter-rotate against the map so two-finger rotation doesn't
             // spin the pins — they stay upright like real map pins. The
             // rotation origin is opposite the alignment, i.e. the tip.
             rotate: true,
-            child: GestureDetector(
-              onTap: () => _showAlarmPreview(alarm),
-              child: MapPin(
-                size: 44,
-                color: alarm.isActive
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).colorScheme.outline,
-                borderColor: Theme.of(context).colorScheme.surface,
+            child: Semantics(
+              button: true,
+              label: '${alarm.label}, ${alarm.isActive ? 'armed' : 'paused'}',
+              onTapHint: 'Show alarm details',
+              onLongPressHint: 'Edit alarm',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _showAlarmPreview(alarm),
+                onLongPress: () {
+                  HapticFeedback.mediumImpact();
+                  _editAlarm(alarm);
+                },
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: MapPin(
+                    size: 44,
+                    color: alarm.isActive
+                        ? Theme.of(context).colorScheme.primary
+                        : Theme.of(context).colorScheme.outline,
+                    borderColor: Theme.of(context).colorScheme.surface,
+                  ),
+                ),
               ),
             ),
           ),
@@ -650,9 +702,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _showAlarmPreview(LocationAlarm alarm) {
     final unit = LocReminderApp.unitOf(context).value;
     final distance = _distanceTo(alarm);
+    final zonePhrase = alarm.isExitTrigger
+        ? 'rings on leaving ${formatRadiusWithUnit(alarm.radiusMeters, unit)}'
+        : 'rings within ${formatRadiusWithUnit(alarm.radiusMeters, unit)}';
     _notify(
       distance == null
-          ? '${alarm.label} · rings within ${formatRadiusWithUnit(alarm.radiusMeters, unit)}'
+          ? '${alarm.label} · $zonePhrase'
           : '${alarm.label} · ${formatDistance(distance, unit)} away',
     );
   }
@@ -1138,21 +1193,27 @@ class _AlarmCard extends StatelessWidget {
     final scheduleText = formatLocalizedSchedule(
       context,
       repeatDays: alarm.repeatDays,
+      everyEntry: alarm.everyEntry,
+      triggerType: alarm.triggerType,
       activeWindow: alarm.activeWindow,
       triggerOnEntry: alarm.triggerOnEntry,
+      includeTriggerType: false,
     );
     final scheduleClause = scheduleText.isNotEmpty ? ', $scheduleText' : '';
 
     final verb = alarm.isNotificationOnly ? 'notifies' : 'rings';
     final verbCap = alarm.isNotificationOnly ? 'Notifies' : 'Rings';
+    final zonePhrase = alarm.isExitTrigger
+        ? 'on leaving $radiusLabel'
+        : 'within $radiusLabel';
     final String subtitle;
     if (!alarm.isActive) {
-      subtitle = 'Paused, $verb within $radiusLabel$scheduleClause';
+      subtitle = 'Paused, $verb $zonePhrase$scheduleClause';
     } else if (distance == null) {
-      subtitle = '$verbCap within $radiusLabel$scheduleClause';
+      subtitle = '$verbCap $zonePhrase$scheduleClause';
     } else {
       subtitle =
-          '${formatDistance(distance, unit)} away · $verb within $radiusLabel$scheduleClause';
+          '${formatDistance(distance, unit)} away · $verb $zonePhrase$scheduleClause';
     }
 
     return Card(

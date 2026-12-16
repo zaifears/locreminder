@@ -3,10 +3,12 @@
 <resources>
     <string name="alarm_arrived_default">You\'ve arrived!</string>
     <string name="alarm_arrived_message">You\'re near\n%1$s</string>
+    <string name="alarm_left_message">You left\n%1$s</string>
     <string name="alarm_stop_button">Stop alarm</string>
     <string name="alarm_default_destination">your destination</string>
     <string name="alarm_label_joiner"> and </string>
     <string name="alarm_notification_title">You\'re near %1$s</string>
+    <string name="alarm_left_notification_title">You left %1$s</string>
     <string name="alarm_notification_body">Tap to open the alarm, or stop it below.</string>
     <string name="channel_alarm_name">Location alarms</string>
     <string name="channel_alarm_description">Alerts you when you arrive near a saved destination</string>
@@ -16,6 +18,8 @@
     <string name="channel_watch_description">Shows while LocReminder is watching for your destination</string>
     <string name="reminder_notification_title">You\'re near %1$s</string>
     <string name="reminder_notification_body">You\'ve arrived at your destination.</string>
+    <string name="reminder_left_notification_title">You left %1$s</string>
+    <string name="reminder_left_notification_body">You\'ve left this area.</string>
     <string name="notify_arrived_body">Tap to open your alarm.</string>
     <string name="notify_stopped_title">Your alarm stopped watching</string>
     <string name="notify_stopped_body">Tap to reopen LocReminder and re-arm it.</string>

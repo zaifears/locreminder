@@ -50,6 +50,7 @@ class AlarmForegroundService : Service() {
 
     /** Every destination this ring covers, in arrival order. */
     private val ringingLabels = mutableListOf<String>()
+    private var currentRingIsExit = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -70,14 +71,15 @@ class AlarmForegroundService : Service() {
         val label = intent.getStringExtra(EXTRA_LABEL)
             ?: getString(R.string.alarm_default_destination)
         val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: ""
-        startAlarm(alarmId, label)
+        val isExit = intent.getBooleanExtra(EXTRA_IS_EXIT, false)
+        startAlarm(alarmId, label, isExit)
 
         // If the system kills us mid-ring it redelivers this same intent, so
         // the alarm resumes with the right destination instead of defaults.
         return START_REDELIVER_INTENT
     }
 
-    private fun startAlarm(alarmId: String, label: String) {
+    private fun startAlarm(alarmId: String, label: String, isExit: Boolean) {
         // A second arrival landing mid-ring used to be dropped here, and
         // because the entry is consumed further down it was left armed too.
         // Two alarms close enough together that the first was still ringing
@@ -88,10 +90,11 @@ class AlarmForegroundService : Service() {
         if (isRinging) {
             Log.i(TAG, "Already ringing; folding in $label")
             if (label !in ringingLabels) ringingLabels.add(label)
+            if (alarmId.isNotEmpty()) ringingAlarmIds.add(alarmId)
             consumeAlarm(alarmId)
-            promoteToForeground(ringingLabel(), alarmId)
+            promoteToForeground(ringingLabel(), alarmId, currentRingIsExit)
             if (!hasAudioFocus) requestAudioFocus()
-            launchAlarmActivity(ringingLabel(), alarmId)
+            launchAlarmActivity(ringingLabel(), alarmId, currentRingIsExit)
             autoStopRunnable?.let { handler.removeCallbacks(it) }
             scheduleAutoStop()
             acquireWakeLock()
@@ -99,14 +102,19 @@ class AlarmForegroundService : Service() {
         }
 
         isRinging = true
+        currentRingIsExit = isExit
         ringingLabels.clear()
+        ringingAlarmIds.clear()
         ringingLabels.add(label)
+        if (alarmId.isNotEmpty()) ringingAlarmIds.add(alarmId)
 
         NotificationHelper.ensureAlarmChannel(this)
-        if (!promoteToForeground(ringingLabel(), alarmId)) {
+        if (!promoteToForeground(ringingLabel(), alarmId, isExit)) {
             isRinging = false
+            currentRingIsExit = false
             ringingLabels.clear()
-            NotificationHelper.postFallbackAlarmNotification(this, label)
+            ringingAlarmIds.clear()
+            NotificationHelper.postFallbackAlarmNotification(this, label, isExit = isExit)
             consumeAlarm(alarmId)
             stopSelf()
             return
@@ -118,7 +126,7 @@ class AlarmForegroundService : Service() {
         // Launch AlarmActivity explicitly in addition to the notification's
         // fullScreenIntent so that devices like Xiaomi/Redmi (MIUI/HyperOS)
         // and unlocked screens immediately display the full-screen alarm UI.
-        launchAlarmActivity(ringingLabel(), alarmId)
+        launchAlarmActivity(ringingLabel(), alarmId, isExit)
         playAlarmSound()
         startVibration()
         scheduleAutoStop()
@@ -182,7 +190,10 @@ class AlarmForegroundService : Service() {
         wakeLock = null
 
         isRinging = false
+        currentRingIsExit = false
         ringingLabels.clear()
+        ringingAlarmIds.clear()
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -197,12 +208,12 @@ class AlarmForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun promoteToForeground(label: String, alarmId: String): Boolean {
+    private fun promoteToForeground(label: String, alarmId: String, isExit: Boolean): Boolean {
         return try {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildNotification(label, alarmId),
+                buildNotification(label, alarmId, isExit),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                 } else {
@@ -397,11 +408,12 @@ class AlarmForegroundService : Service() {
         }
     }
 
-    private fun launchAlarmActivity(label: String, alarmId: String) {
+    private fun launchAlarmActivity(label: String, alarmId: String, isExit: Boolean) {
         val activityIntent = Intent(this, AlarmActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(EXTRA_LABEL, label)
             putExtra(EXTRA_ALARM_ID, alarmId)
+            putExtra(EXTRA_IS_EXIT, isExit)
         }
 
         try {
@@ -438,11 +450,12 @@ class AlarmForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(label: String, alarmId: String): Notification {
+    private fun buildNotification(label: String, alarmId: String, isExit: Boolean): Notification {
         val fullScreenIntent = Intent(this, AlarmActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(EXTRA_LABEL, label)
             putExtra(EXTRA_ALARM_ID, alarmId)
+            putExtra(EXTRA_IS_EXIT, isExit)
         }
         val fullScreenPendingIntent = PendingIntent.getActivity(
             this,
@@ -459,8 +472,14 @@ class AlarmForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val titleRes = if (isExit) {
+            R.string.alarm_left_notification_title
+        } else {
+            R.string.alarm_notification_title
+        }
+
         return NotificationCompat.Builder(this, NotificationHelper.ALARM_CHANNEL_ID)
-            .setContentTitle(getString(R.string.alarm_notification_title, label))
+            .setContentTitle(getString(titleRes, label))
             .setContentText(getString(R.string.alarm_notification_body))
             .setSmallIcon(R.drawable.ic_notification_alarm)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -482,12 +501,42 @@ class AlarmForegroundService : Service() {
         private const val TAG = "AlarmForegroundService"
         const val ACTION_START = "com.zaifears.locreminder.action.START_ALARM"
         const val ACTION_STOP = "com.zaifears.locreminder.action.STOP_ALARM"
+        /** Broadcast so [AlarmActivity] and [LocationWatchService] know when a ring stops. */
+        const val ACTION_STOPPED = "com.zaifears.locreminder.action.ALARM_STOPPED"
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_LABEL = "extra_label"
+        const val EXTRA_IS_EXIT = "extra_is_exit"
         private const val NOTIFICATION_ID = 4201
         private const val AUTO_STOP_MILLIS = 10 * 60 * 1000L
 
         var isRinging: Boolean = false
             private set
+
+        private val ringingAlarmIds = mutableSetOf<String>()
+
+        fun isRingingAlarm(alarmId: String): Boolean =
+            isRinging && alarmId.isNotEmpty() && alarmId in ringingAlarmIds
+
+        /**
+         * Removes [alarmId] from the active ring and stops the service once no
+         * other folded alarm is still ringing.
+         */
+        fun stopIfRingingAlarm(context: Context, alarmId: String) {
+            if (!isRingingAlarm(alarmId)) return
+            ringingAlarmIds.remove(alarmId)
+            if (ringingAlarmIds.isNotEmpty()) {
+                Log.i(TAG, "Cleared $alarmId on exit; other alarms still ringing")
+                return
+            }
+            Log.i(TAG, "Auto-ending ring for $alarmId after geofence exit")
+            val intent = Intent(context, AlarmForegroundService::class.java).apply {
+                action = ACTION_STOP
+            }
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not stop AlarmForegroundService on exit", e)
+            }
+        }
     }
 }

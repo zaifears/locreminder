@@ -58,16 +58,27 @@ class MainActivity : FlutterActivity() {
                         ?.filter { it in 1..7 }
                         ?.toSet()
                         ?: emptySet()
+                    val everyEntry = call.argument<Boolean>("everyEntry") ?: false
                     val alertMode = when (call.argument<String>("alertMode")) {
                         AlarmEntry.ALERT_MODE_NOTIFICATION -> AlarmEntry.ALERT_MODE_NOTIFICATION
                         else -> AlarmEntry.ALERT_MODE_ALARM
+                    }
+                    val triggerType = when (call.argument<String>("triggerType")) {
+                        AlarmEntry.TRIGGER_TYPE_EXIT -> AlarmEntry.TRIGGER_TYPE_EXIT
+                        else -> AlarmEntry.TRIGGER_TYPE_ARRIVE
                     }
                     val activeStartMinute = call.argument<Int>("activeStartMinute")
                         ?.takeIf { it in 0 until 24 * 60 }
                     val activeEndMinute = call.argument<Int>("activeEndMinute")
                         ?.takeIf { it in 0 until 24 * 60 }
-                    val triggerOnEntry = (call.argument<Int>("triggerOnEntry") ?: 1)
-                        .coerceIn(1, 10)
+                    val triggerOnEntry = if (everyEntry || triggerType == AlarmEntry.TRIGGER_TYPE_EXIT) {
+                        1
+                    } else {
+                        (call.argument<Int>("triggerOnEntry") ?: 1).coerceIn(1, 10)
+                    }
+                    val autoEndOnExit =
+                        triggerType == AlarmEntry.TRIGGER_TYPE_ARRIVE &&
+                            (call.argument<Boolean>("autoEndOnExit") ?: false)
                     if (id == null || lat == null || lng == null || radius == null) {
                         result.error("INVALID_ARGS", "id, latitude, longitude and radius are required", null)
                     } else {
@@ -77,10 +88,18 @@ class MainActivity : FlutterActivity() {
                         val movedOrResized = existing == null ||
                             existing.latitude != lat ||
                             existing.longitude != lng ||
-                            existing.radius != radius
+                            existing.radius != radius ||
+                            existing.triggerType != triggerType
                         if (movedOrResized) {
                             arrivalState.forget(id)
-                            seedOutsideFromLastKnown(arrivalState, id, lat, lng, radius)
+                            seedInitialStateFromLastKnown(
+                                arrivalState = arrivalState,
+                                id = id,
+                                targetLat = lat,
+                                targetLng = lng,
+                                radiusMetres = radius,
+                                isExitTrigger = triggerType == AlarmEntry.TRIGGER_TYPE_EXIT,
+                            )
                         } else if (existing.triggerOnEntry != triggerOnEntry) {
                             arrivalState.resetEntryCount(id)
                         }
@@ -92,10 +111,13 @@ class MainActivity : FlutterActivity() {
                                 longitude = lng,
                                 radius = radius,
                                 repeatDays = repeatDays,
+                                everyEntry = everyEntry,
                                 alertMode = alertMode,
+                                triggerType = triggerType,
                                 activeStartMinute = activeStartMinute,
                                 activeEndMinute = activeEndMinute,
                                 triggerOnEntry = triggerOnEntry,
+                                autoEndOnExit = autoEndOnExit,
                             ),
                         )
                         result.success(true)
@@ -444,17 +466,18 @@ class MainActivity : FlutterActivity() {
     // ------------------------------------------------------------- location
 
     /**
-     * Seeds [ArrivalState.markOutside] immediately when a newly created or
-     * moved alarm is clearly outside the platform's last known fix, so a
-     * time-windowed alarm that enters standby before its window opens already
-     * knows the user started outside the radius.
+     * Seeds [ArrivalState] immediately when a newly created or moved alarm's
+     * starting side is clearly known from the platform's last known fix:
+     * - Arrival alarms: clearly outside → armed immediately.
+     * - Exit alarms: clearly inside → armed immediately.
      */
-    private fun seedOutsideFromLastKnown(
+    private fun seedInitialStateFromLastKnown(
         arrivalState: ArrivalState,
         id: String,
         targetLat: Double,
         targetLng: Double,
         radiusMetres: Double,
+        isExitTrigger: Boolean,
     ) {
         val fix = lastKnownLocation() ?: return
         val lat = fix["latitude"] as? Double ?: return
@@ -462,8 +485,15 @@ class MainActivity : FlutterActivity() {
         val accuracy = (fix["accuracy"] as? Double) ?: 500.0
         val results = FloatArray(1)
         android.location.Location.distanceBetween(lat, lng, targetLat, targetLng, results)
-        if (results[0].toDouble() - accuracy > radiusMetres) {
-            arrivalState.markOutside(id)
+        val distance = results[0].toDouble()
+        if (isExitTrigger) {
+            if (distance + accuracy <= radiusMetres) {
+                arrivalState.markOutside(id)
+            }
+        } else {
+            if (distance - accuracy > radiusMetres) {
+                arrivalState.markOutside(id)
+            }
         }
     }
 

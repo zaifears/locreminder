@@ -1,0 +1,5 @@
+• Trigger alarms when leaving an area, not just when arriving.
+• New "Always" mode to ring on every re-entry, plus a cleaner Schedule sheet separating frequency from weekdays.
+• Optional "Stop when you leave" switch (off by default, with confirmation) to silence an arrival alarm on exit.
+• "Add alarm" now starts at your current map center, and long-pressing a pin opens edit mode.
+• Improved accessibility and font-scale layout across map pins and the schedule sheet.

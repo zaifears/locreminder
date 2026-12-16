@@ -86,18 +86,40 @@ class LocationWatchService : Service() {
 
     private val systemStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!isWatching || isDormant || isWaitingForWindow) return
             when (intent?.action) {
+                AlarmForegroundService.ACTION_STOPPED -> {
+                    if (pendingAutoEndZones.isNotEmpty()) {
+                        pendingAutoEndZones.clear()
+                        if (AlarmStore(this@LocationWatchService).loadAll().isEmpty()) {
+                            stopWatching()
+                        } else if (isWatching) {
+                            applyTodaysSchedule()
+                        }
+                    }
+                }
                 PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
                 LocationManager.PROVIDERS_CHANGED_ACTION,
                 LocationManager.MODE_CHANGED_ACTION,
                 -> {
+                    if (!isWatching || isDormant || isWaitingForWindow) return
                     requestUpdates(currentIntervalMillis)
                     WatchdogReceiver.schedule(this@LocationWatchService)
                 }
             }
         }
     }
+
+    private data class PendingAutoEnd(
+        val entry: AlarmEntry,
+        val startedAtElapsed: Long,
+    )
+
+    /**
+     * Active ringing arrival alarms that opted into auto-stop on exit.
+     * Held separately from [AlarmStore] so one-shot and once-per-day alarms
+     * still know when the user leaves the zone while the alarm is ringing.
+     */
+    private val pendingAutoEndZones = mutableMapOf<String, PendingAutoEnd>()
 
     /**
      * When each alarm was first seen inside its radius by a fix too
@@ -181,8 +203,9 @@ class LocationWatchService : Service() {
         }
 
         // Nothing armed means nothing to watch; don't hold a notification for
-        // no reason.
-        if (AlarmStore(this).loadAll().isEmpty()) {
+        // no reason — unless a ringing alarm is waiting to auto-stop on exit.
+        pruneStoppedAutoEndZones()
+        if (AlarmStore(this).loadAll().isEmpty() && pendingAutoEndZones.isEmpty()) {
             WatchdogReceiver.releaseHandoffWakeLock()
             stopWatching()
             return START_NOT_STICKY
@@ -245,6 +268,7 @@ class LocationWatchService : Service() {
      * the receiver's acquisition cycle four times an hour for nothing.
      */
     private fun applyTodaysSchedule() {
+        pruneStoppedAutoEndZones()
         val now = Calendar.getInstance()
         val nowMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val allEntries = AlarmStore(this).loadAll()
@@ -252,13 +276,13 @@ class LocationWatchService : Service() {
         val scheduledToday = allEntries.filter { entry ->
             val (effWeekday, effDate) = entry.effectiveDay(now)
             entry.ringsOn(effWeekday) &&
-                !(entry.repeats && arrivalState.hasRungToday(entry.id, effDate))
+                !(entry.locksToOncePerDay && arrivalState.hasRungToday(entry.id, effDate))
         }
         val activeNow = scheduledToday.filter {
             it.isApproachingOrWithinWindow(nowMinute)
         }
 
-        if (activeNow.isNotEmpty()) {
+        if (activeNow.isNotEmpty() || pendingAutoEndZones.isNotEmpty()) {
             val wasStandingDown = isDormant || isWaitingForWindow
             isDormant = false
             isWaitingForWindow = false
@@ -620,8 +644,26 @@ class LocationWatchService : Service() {
             NotificationHelper.clearLocationOffNotification(this)
         }
 
+        // Check any ringing arrival alarms that opted into auto-stop on exit,
+        // even if the alarm was one-shot (already consumed from AlarmStore).
+        pruneStoppedAutoEndZones()
+        if (pendingAutoEndZones.isNotEmpty()) {
+            val exitedIds = mutableListOf<String>()
+            for ((id, pending) in pendingAutoEndZones) {
+                val zone = pending.entry
+                val dist = distanceBetween(location, zone)
+                if (dist > zone.radius && canConfirmArrival(location, zone.radius)) {
+                    if (AlarmForegroundService.isRingingAlarm(id)) {
+                        AlarmForegroundService.stopIfRingingAlarm(this, id)
+                        exitedIds.add(id)
+                    }
+                }
+            }
+            exitedIds.forEach { pendingAutoEndZones.remove(it) }
+        }
+
         val entries = AlarmStore(this).loadAll()
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && pendingAutoEndZones.isEmpty()) {
             stopWatching()
             return
         }
@@ -639,7 +681,40 @@ class LocationWatchService : Service() {
             val distance = distanceBetween(location, entry)
             val (effWeekday, effDate) = entry.effectiveDay(now)
 
-            if (distance <= entry.radius) {
+            if (entry.isExitTrigger) {
+                if (distance > entry.radius) {
+                    val confirmed = canConfirmArrival(location, entry.radius) || run {
+                        val since = ignoredSince.getOrPut(entry.id) { SystemClock.elapsedRealtime() }
+                        val overdue = SystemClock.elapsedRealtime() - since >= ACCURACY_FALLBACK_MILLIS
+                        overdue && location.accuracy <= ACCURACY_FALLBACK_CEILING_METRES
+                    }
+
+                    if (!confirmed) {
+                        Log.i(TAG, "Ignoring ${location.accuracy}m exit fix for ${entry.label}")
+                    } else {
+                        ignoredSince.remove(entry.id)
+
+                        if (!entry.ringsOn(effWeekday)) {
+                            Log.i(TAG, "Outside ${entry.label} but not scheduled today")
+                            arrivalState.suppressUntilExit(entry.id)
+                        } else if (!entry.isWithinTimeWindow(nowMinute)) {
+                            Log.i(TAG, "Outside ${entry.label} but outside active time window")
+                            arrivalState.suppressUntilExit(entry.id)
+                        } else if (entry.locksToOncePerDay && arrivalState.hasRungToday(entry.id, effDate)) {
+                            Log.i(TAG, "${entry.label} already rang today")
+                            arrivalState.suppressUntilExit(entry.id)
+                        } else if (arrivalState.shouldSuppress(entry.id)) {
+                            Log.i(TAG, "Outside ${entry.label} but not yet entered; awaiting entry")
+                        } else {
+                            triggeredIds.add(entry.id)
+                            triggerAlarm(entry, effDate)
+                        }
+                    }
+                } else if (canConfirmArrival(location, entry.radius)) {
+                    ignoredSince.remove(entry.id)
+                    arrivalState.markOutside(entry.id)
+                }
+            } else if (distance <= entry.radius) {
                 val confirmed = canConfirmArrival(location, entry.radius) || run {
                     val since = ignoredSince.getOrPut(entry.id) { SystemClock.elapsedRealtime() }
                     val overdue = SystemClock.elapsedRealtime() - since >= ACCURACY_FALLBACK_MILLIS
@@ -657,12 +732,12 @@ class LocationWatchService : Service() {
                     } else if (!entry.isWithinTimeWindow(nowMinute)) {
                         Log.i(TAG, "Inside ${entry.label} but outside active time window")
                         arrivalState.suppressUntilExit(entry.id)
-                    } else if (entry.repeats && arrivalState.hasRungToday(entry.id, effDate)) {
+                    } else if (entry.locksToOncePerDay && arrivalState.hasRungToday(entry.id, effDate)) {
                         Log.i(TAG, "${entry.label} already rang today")
                         arrivalState.suppressUntilExit(entry.id)
                     } else if (arrivalState.shouldSuppress(entry.id)) {
                         Log.i(TAG, "Inside ${entry.label} but not arrived; awaiting exit")
-                    } else if (entry.triggerOnEntry > 1) {
+                    } else if (!entry.everyEntry && entry.triggerOnEntry > 1) {
                         val count = arrivalState.recordEntry(entry.id, effDate)
                         if (count < entry.triggerOnEntry) {
                             Log.i(
@@ -683,6 +758,10 @@ class LocationWatchService : Service() {
             } else {
                 ignoredSince.remove(entry.id)
                 arrivalState.markOutside(entry.id)
+                if (entry.effectiveAutoEndOnExit && canConfirmArrival(location, entry.radius)) {
+                    NotificationHelper.clearReminderNotification(this, entry.id)
+                    AlarmForegroundService.stopIfRingingAlarm(this, entry.id)
+                }
             }
 
             if (entry.id !in triggeredIds && (closest == null || distance < closest.second)) {
@@ -757,6 +836,14 @@ class LocationWatchService : Service() {
      * exactly as before.
      */
     private fun adaptIntervalTo(location: Location, entries: List<AlarmEntry>, now: Calendar) {
+        if (pendingAutoEndZones.isNotEmpty()) {
+            if (currentIntervalMillis != NEAR_INTERVAL_MILLIS) {
+                requestUpdates(NEAR_INTERVAL_MILLIS)
+                WatchdogReceiver.schedule(this)
+            }
+            return
+        }
+
         val reported = if (location.hasSpeed() && location.speed > 1f) location.speed else 0f
         val planned = maxOf(reported, CRUISE_SPEED_MPS)
         val nowMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
@@ -766,15 +853,21 @@ class LocationWatchService : Service() {
             val (effWeekday, effDate) = entry.effectiveDay(now)
             if (!entry.ringsOn(effWeekday)) continue
             if (!entry.isApproachingOrWithinWindow(nowMinute)) continue
-            if (entry.repeats && arrivalState.hasRungToday(entry.id, effDate)) continue
+            if (entry.locksToOncePerDay && arrivalState.hasRungToday(entry.id, effDate)) continue
 
             val distance = distanceBetween(location, entry)
-            // Measure time to cross the *near* arrival perimeter (plus a small
+            // Measure time to cross the *near* perimeter (plus a small
             // interior margin capped at 500 m) rather than distance + radius,
             // so custom radii up to 100 km tighten polling as you approach the
             // boundary instead of staying at 15-minute intervals right outside it.
             val margin = minOf(entry.radius, 500.0)
-            val reach = if (distance > entry.radius) {
+            val reach = if (entry.isExitTrigger) {
+                if (distance <= entry.radius) {
+                    (entry.radius - distance) + minOf(entry.radius, 250.0)
+                } else {
+                    (distance - entry.radius) + margin
+                }
+            } else if (distance > entry.radius) {
                 (distance - entry.radius) + margin
             } else {
                 margin
@@ -799,29 +892,48 @@ class LocationWatchService : Service() {
     }
 
     private fun triggerAlarm(entry: AlarmEntry, effectiveDate: String) {
+        val actionWord = if (entry.isExitTrigger) "Left" else "Arrived at"
         if (entry.isNotificationOnly) {
-            Log.i(TAG, "Arrived at ${entry.label}; posting standard notification")
-            NotificationHelper.postReminderNotification(this, entry.id, entry.label)
+            Log.i(TAG, "$actionWord ${entry.label}; posting standard notification")
+            NotificationHelper.postReminderNotification(
+                this,
+                entry.id,
+                entry.label,
+                isExit = entry.isExitTrigger,
+            )
             if (!entry.repeats) {
                 AlarmStore(this).remove(entry.id)
             }
         } else {
-            Log.i(TAG, "Arrived at ${entry.label}; starting alarm")
+            Log.i(TAG, "$actionWord ${entry.label}; starting alarm")
             val alarmIntent = Intent(this, AlarmForegroundService::class.java).apply {
                 action = AlarmForegroundService.ACTION_START
                 putExtra(AlarmForegroundService.EXTRA_ALARM_ID, entry.id)
                 putExtra(AlarmForegroundService.EXTRA_LABEL, entry.label)
+                putExtra(AlarmForegroundService.EXTRA_IS_EXIT, entry.isExitTrigger)
             }
             try {
                 ContextCompat.startForegroundService(this, alarmIntent)
+                if (entry.effectiveAutoEndOnExit) {
+                    pendingAutoEndZones[entry.id] = PendingAutoEnd(
+                        entry = entry,
+                        startedAtElapsed = SystemClock.elapsedRealtime(),
+                    )
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Could not start AlarmForegroundService; posting fallback notification", e)
-                NotificationHelper.postFallbackAlarmNotification(this, entry.label)
+                NotificationHelper.postFallbackAlarmNotification(
+                    this,
+                    entry.label,
+                    isExit = entry.isExitTrigger,
+                )
             }
         }
 
         if (entry.repeats) {
-            arrivalState.markRungToday(entry.id, effectiveDate)
+            if (entry.locksToOncePerDay) {
+                arrivalState.markRungToday(entry.id, effectiveDate)
+            }
             arrivalState.suppressUntilExit(entry.id)
         }
 
@@ -830,25 +942,30 @@ class LocationWatchService : Service() {
         // removed yet is a race, and whether anything else is armed is not.
         //
         // A repeating alarm is not consumed at all, so it still counts as
-        // armed and the watch has to stay up for it. Stopping here would have
-        // been the whole feature failing silently on the second week: the
-        // alarm survives in the store, the service that watches for it does
-        // not, and nothing restarts it until the app is next opened.
+        // armed and the watch has to stay up for it. Similarly, an arrival
+        // alarm that opted into auto-stop on exit needs the watch to stay up
+        // briefly until the user exits or dismisses the ring.
         val othersArmed = AlarmStore(this).loadAll().any { it.id != entry.id }
-        if (!entry.repeats && !othersArmed) {
+        if (!entry.repeats && !othersArmed && pendingAutoEndZones.isEmpty()) {
             stopWatching()
-        } else if (entry.repeats) {
-            // A repeating alarm just completed for today. If no other active
-            // alarms are scheduled to ring for the rest of today, stand down
-            // into dormancy immediately rather than polling GPS every 10s until
-            // the next watchdog check.
+        } else if (entry.repeats || pendingAutoEndZones.isNotEmpty()) {
             applyTodaysSchedule()
+        }
+    }
+
+    private fun pruneStoppedAutoEndZones() {
+        if (pendingAutoEndZones.isEmpty()) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        pendingAutoEndZones.entries.removeAll { (id, pending) ->
+            !AlarmForegroundService.isRingingAlarm(id) &&
+                nowElapsed - pending.startedAtElapsed >= AUTO_END_START_GRACE_MILLIS
         }
     }
 
     private fun registerSystemStateReceiver() {
         if (systemStateReceiverRegistered) return
         val filter = IntentFilter().apply {
+            addAction(AlarmForegroundService.ACTION_STOPPED)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
             addAction(LocationManager.MODE_CHANGED_ACTION)
@@ -879,6 +996,7 @@ class LocationWatchService : Service() {
         isWaitingForWindow = false
         nextWindowLeadDelayMillis = null
         watchStartedElapsed = 0
+        pendingAutoEndZones.clear()
         handler.removeCallbacks(starvationCheck)
         releaseRecoveryWakeLock()
         unregisterSystemStateReceiver()
@@ -904,6 +1022,7 @@ class LocationWatchService : Service() {
         isWaitingForWindow = false
         nextWindowLeadDelayMillis = null
         watchStartedElapsed = 0
+        pendingAutoEndZones.clear()
         handler.removeCallbacks(starvationCheck)
         releaseRecoveryWakeLock()
         unregisterSystemStateReceiver()
@@ -1140,6 +1259,8 @@ class LocationWatchService : Service() {
             }
             return interval
         }
+
+        private const val AUTO_END_START_GRACE_MILLIS = 5_000L
 
         var isWatching: Boolean = false
             private set

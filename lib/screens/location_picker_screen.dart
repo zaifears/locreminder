@@ -25,9 +25,12 @@ class PickedLocation {
     required this.longitude,
     required this.radiusMeters,
     required this.repeatDays,
+    this.everyEntry = false,
     this.alertMode = AlertMode.alarm,
+    this.triggerType = TriggerType.arrive,
     this.activeWindow,
     this.triggerOnEntry = 1,
+    this.autoEndOnExit = false,
   });
 
   final String label;
@@ -38,14 +41,23 @@ class PickedLocation {
   /// Weekdays the alarm is armed on; empty means once. See [RepeatSchedule].
   final Set<int> repeatDays;
 
+  /// Ring on every crossing (Always mode) rather than once per day.
+  final bool everyEntry;
+
   /// Full-screen alarm or regular notification.
   final AlertMode alertMode;
 
-  /// Optional time-of-day window during which arrival triggers.
+  /// Whether this alarm fires when arriving or leaving.
+  final TriggerType triggerType;
+
+  /// Optional time-of-day window during which the alarm triggers.
   final ActiveTimeWindow? activeWindow;
 
   /// Which arrival into the zone triggers the alarm (1 = first entry).
   final int triggerOnEntry;
+
+  /// Opt-in (default false): stop the ringing alarm when leaving the area.
+  final bool autoEndOnExit;
 }
 
 /// Full-screen destination picker: search by name, or drag the map under a
@@ -113,9 +125,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   final _labelController = TextEditingController();
 
   Set<int> _repeatDays = RepeatSchedule.once;
+  bool _everyEntry = false;
   AlertMode _alertMode = AlertMode.alarm;
+  TriggerType _triggerType = TriggerType.arrive;
   ActiveTimeWindow? _activeWindow;
   int _triggerOnEntry = 1;
+  bool _autoEndOnExit = false;
   MapStyle _mapStyle = MapStyle.standard;
 
   late LatLng _center = widget.initialCenter;
@@ -181,9 +196,14 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _labelController.text = alarm.label;
       _radius = alarm.radiusMeters;
       _repeatDays = alarm.repeatDays;
+      _everyEntry = alarm.everyEntry;
       _alertMode = alarm.alertMode;
+      _triggerType = alarm.triggerType;
       _activeWindow = alarm.activeWindow;
-      _triggerOnEntry = alarm.triggerOnEntry;
+      _triggerOnEntry = (alarm.everyEntry || alarm.isExitTrigger)
+          ? 1
+          : alarm.triggerOnEntry;
+      _autoEndOnExit = alarm.effectiveAutoEndOnExit;
       _chosenName = alarm.label;
     }
     _resolveAddress();
@@ -505,9 +525,14 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         longitude: _center.longitude,
         radiusMeters: _radius,
         repeatDays: _repeatDays,
+        everyEntry: _everyEntry,
         alertMode: _alertMode,
+        triggerType: _triggerType,
         activeWindow: _activeWindow,
-        triggerOnEntry: _triggerOnEntry,
+        triggerOnEntry:
+            (_everyEntry || _triggerType == TriggerType.exit) ? 1 : _triggerOnEntry,
+        autoEndOnExit:
+            _triggerType == TriggerType.arrive && _autoEndOnExit,
       ),
     );
   }
@@ -1008,6 +1033,8 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     final summary = formatLocalizedSchedule(
       context,
       repeatDays: _repeatDays,
+      everyEntry: _everyEntry,
+      triggerType: _triggerType,
       activeWindow: _activeWindow,
       triggerOnEntry: _triggerOnEntry,
       includeOnceWhenDefault: true,
@@ -1091,15 +1118,24 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       context,
       ScheduleSelection(
         repeatDays: _repeatDays,
+        everyEntry: _everyEntry,
+        triggerType: _triggerType,
         activeWindow: _activeWindow,
         triggerOnEntry: _triggerOnEntry,
+        autoEndOnExit: _autoEndOnExit,
       ),
     );
     if (picked == null || !mounted) return;
     setState(() {
       _repeatDays = picked.repeatDays;
+      _everyEntry = picked.everyEntry;
+      _triggerType = picked.triggerType;
       _activeWindow = picked.activeWindow;
-      _triggerOnEntry = picked.triggerOnEntry;
+      _triggerOnEntry = (picked.everyEntry || picked.triggerType == TriggerType.exit)
+          ? 1
+          : picked.triggerOnEntry;
+      _autoEndOnExit =
+          picked.triggerType == TriggerType.arrive && picked.autoEndOnExit;
     });
   }
 

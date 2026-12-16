@@ -65,10 +65,15 @@ object NotificationHelper {
     }
 
     /**
-     * Posts a standard, dismissible arrival notification instead of launching
-     * the full-screen alarm service.
+     * Posts a standard, dismissible arrival (or exit) notification instead of
+     * launching the full-screen alarm service.
      */
-    fun postReminderNotification(context: Context, alarmId: String, label: String) {
+    fun postReminderNotification(
+        context: Context,
+        alarmId: String,
+        label: String,
+        isExit: Boolean = false,
+    ) {
         ensureReminderChannel(context)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -81,9 +86,20 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val titleRes = if (isExit) {
+            R.string.reminder_left_notification_title
+        } else {
+            R.string.reminder_notification_title
+        }
+        val bodyRes = if (isExit) {
+            R.string.reminder_left_notification_body
+        } else {
+            R.string.reminder_notification_body
+        }
+
         val notification = NotificationCompat.Builder(context, REMINDER_CHANNEL_ID)
-            .setContentTitle(context.getString(R.string.reminder_notification_title, label))
-            .setContentText(context.getString(R.string.reminder_notification_body))
+            .setContentTitle(context.getString(titleRes, label))
+            .setContentText(context.getString(bodyRes))
             .setSmallIcon(R.drawable.ic_notification_alarm)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
@@ -94,6 +110,12 @@ object NotificationHelper {
             .build()
 
         NotificationManagerCompatShim.notify(context, REMINDER_NOTIFICATION_ID, notification, tag = alarmId)
+    }
+
+    /** Clears the tagged reminder notification for [alarmId], if present. */
+    fun clearReminderNotification(context: Context, alarmId: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(alarmId, REMINDER_NOTIFICATION_ID)
     }
 
     /**
@@ -125,12 +147,17 @@ object NotificationHelper {
      * guarantees the user is told they arrived even if the ringing service was
      * blocked — far better than failing silently.
      */
-    fun postFallbackAlarmNotification(context: Context, label: String) {
+    fun postFallbackAlarmNotification(
+        context: Context,
+        label: String,
+        isExit: Boolean = false,
+    ) {
         ensureAlarmChannel(context)
 
         val intent = Intent(context, AlarmActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(AlarmForegroundService.EXTRA_LABEL, label)
+            putExtra(AlarmForegroundService.EXTRA_IS_EXIT, isExit)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -139,8 +166,14 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val titleRes = if (isExit) {
+            R.string.alarm_left_notification_title
+        } else {
+            R.string.alarm_notification_title
+        }
+
         val notification = NotificationCompat.Builder(context, ALARM_CHANNEL_ID)
-            .setContentTitle(context.getString(R.string.alarm_notification_title, label))
+            .setContentTitle(context.getString(titleRes, label))
             .setContentText(context.getString(R.string.notify_arrived_body))
             .setSmallIcon(R.drawable.ic_notification_alarm)
             .setPriority(NotificationCompat.PRIORITY_MAX)

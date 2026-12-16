@@ -22,10 +22,20 @@ data class AlarmEntry(
      */
     val repeatDays: Set<Int> = emptySet(),
     /**
+     * When true, rings on every geofence crossing (including multiple times
+     * the same day). Ignores [triggerOnEntry] and the once-per-day lock.
+     */
+    val everyEntry: Boolean = false,
+    /**
      * How this alarm alerts the user on arrival: "alarm" (full-screen looping
      * alarm, default) or "notification" (standard dismissible notification).
      */
     val alertMode: String = ALERT_MODE_ALARM,
+    /**
+     * Whether this alarm fires when arriving ("arrive", default) or when
+     * leaving ("exit") the chosen area.
+     */
+    val triggerType: String = TRIGGER_TYPE_ARRIVE,
     /**
      * Optional active time-of-day window in minutes since midnight (0..1439).
      * Both null (or equal) means the alarm is active at any time of day.
@@ -37,9 +47,22 @@ data class AlarmEntry(
      * 2 = second entry, etc.).
      */
     val triggerOnEntry: Int = 1,
+    /**
+     * Opt-in (default false): automatically stop the ringing alarm or clear
+     * the arrival notification once the user leaves the zone. Ignored for
+     * exit-triggered alarms.
+     */
+    val autoEndOnExit: Boolean = false,
 ) {
-    val repeats: Boolean get() = repeatDays.isNotEmpty()
+    /** Survives after ringing (day schedule or Always), unlike a one-shot. */
+    val repeats: Boolean get() = everyEntry || repeatDays.isNotEmpty()
+
+    /** Day schedules that use the once-per-calendar-day lock. */
+    val locksToOncePerDay: Boolean get() = repeats && !everyEntry
+
     val isNotificationOnly: Boolean get() = alertMode == ALERT_MODE_NOTIFICATION
+    val isExitTrigger: Boolean get() = triggerType == TRIGGER_TYPE_EXIT
+    val effectiveAutoEndOnExit: Boolean get() = autoEndOnExit && !isExitTrigger
     val hasTimeWindow: Boolean
         get() = activeStartMinute != null &&
             activeEndMinute != null &&
@@ -135,6 +158,8 @@ data class AlarmEntry(
     companion object {
         const val ALERT_MODE_ALARM = "alarm"
         const val ALERT_MODE_NOTIFICATION = "notification"
+        const val TRIGGER_TYPE_ARRIVE = "arrive"
+        const val TRIGGER_TYPE_EXIT = "exit"
         const val DEFAULT_WINDOW_LEAD_MINUTES = 30
         private const val MINUTES_PER_DAY = 24 * 60
     }
@@ -166,6 +191,13 @@ class AlarmStore(context: Context) {
         val array = JSONArray(raw)
         val entries = (0 until array.length()).map { i ->
             val obj = array.getJSONObject(i)
+            val everyEntry = obj.optBoolean("everyEntry", false)
+            val triggerType = when (obj.optString("triggerType", AlarmEntry.TRIGGER_TYPE_ARRIVE)) {
+                AlarmEntry.TRIGGER_TYPE_EXIT -> AlarmEntry.TRIGGER_TYPE_EXIT
+                else -> AlarmEntry.TRIGGER_TYPE_ARRIVE
+            }
+            val autoEndOnExit =
+                triggerType == AlarmEntry.TRIGGER_TYPE_ARRIVE && obj.optBoolean("autoEndOnExit", false)
             AlarmEntry(
                 id = obj.getString("id"),
                 label = obj.getString("label"),
@@ -173,11 +205,18 @@ class AlarmStore(context: Context) {
                 longitude = obj.getDouble("longitude"),
                 radius = obj.getDouble("radius"),
                 repeatDays = obj.optJSONArray("repeatDays").toWeekdaySet(),
+                everyEntry = everyEntry,
                 alertMode = obj.optString("alertMode", AlarmEntry.ALERT_MODE_ALARM)
                     .ifEmpty { AlarmEntry.ALERT_MODE_ALARM },
+                triggerType = triggerType,
                 activeStartMinute = obj.optMinuteOfDay("activeStartMinute"),
                 activeEndMinute = obj.optMinuteOfDay("activeEndMinute"),
-                triggerOnEntry = obj.optInt("triggerOnEntry", 1).coerceIn(1, 10),
+                triggerOnEntry = if (everyEntry || triggerType == AlarmEntry.TRIGGER_TYPE_EXIT) {
+                    1
+                } else {
+                    obj.optInt("triggerOnEntry", 1).coerceIn(1, 10)
+                },
+                autoEndOnExit = autoEndOnExit,
             )
         }
 
@@ -214,13 +253,22 @@ class AlarmStore(context: Context) {
             obj.put("longitude", e.longitude)
             obj.put("radius", e.radius)
             obj.put("repeatDays", JSONArray(e.repeatDays.sorted()))
+            if (e.everyEntry) {
+                obj.put("everyEntry", true)
+            }
             obj.put("alertMode", e.alertMode)
+            if (e.isExitTrigger) {
+                obj.put("triggerType", e.triggerType)
+            }
             if (e.activeStartMinute != null && e.activeEndMinute != null) {
                 obj.put("activeStartMinute", e.activeStartMinute)
                 obj.put("activeEndMinute", e.activeEndMinute)
             }
-            if (e.triggerOnEntry > 1) {
+            if (!e.everyEntry && !e.isExitTrigger && e.triggerOnEntry > 1) {
                 obj.put("triggerOnEntry", e.triggerOnEntry)
+            }
+            if (e.effectiveAutoEndOnExit) {
+                obj.put("autoEndOnExit", true)
             }
             array.put(obj)
         }

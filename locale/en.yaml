@@ -30,6 +30,7 @@ meta:
 alarm:
   alarm_arrived_default: You've arrived!
   alarm_arrived_message: "You're near\n{place}"
+  alarm_left_message: "You left\n{place}"
   alarm_stop_button: Stop alarm
   alarm_default_destination: your destination
 
@@ -38,6 +39,7 @@ alarm:
   alarm_label_joiner: " and "
 
   alarm_notification_title: You're near {place}
+  alarm_left_notification_title: You left {place}
   alarm_notification_body: Tap to open the alarm, or stop it below.
 
   # The channel names Android shows in its own notification settings.
@@ -50,6 +52,8 @@ alarm:
 
   reminder_notification_title: You're near {place}
   reminder_notification_body: You've arrived at your destination.
+  reminder_left_notification_title: You left {place}
+  reminder_left_notification_body: You've left this area.
 
   notify_arrived_body: Tap to open your alarm.
   notify_stopped_title: Your alarm stopped watching

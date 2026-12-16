@@ -206,4 +206,109 @@ void main() {
       expect(formatArrivalOrdinal(11), '11th');
     });
   });
+
+  group('Always mode (everyEntry)', () {
+    test('describe formats Always with all days or selected days', () {
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.daily, everyEntry: true),
+        'Always',
+      );
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.once, everyEntry: true),
+        'Always',
+      );
+      expect(
+        RepeatSchedule.describe(RepeatSchedule.weekdays, everyEntry: true),
+        'Always (Weekdays)',
+      );
+    });
+
+    test('round-trips everyEntry with days and clears triggerOnEntry', () {
+      final original = _alarm(repeatDays: RepeatSchedule.weekdays).copyWith(
+        everyEntry: true,
+        triggerOnEntry: 3,
+      );
+      final json = original.toJson();
+      expect(json['everyEntry'], isTrue);
+      expect(json['repeatDays'], [1, 2, 3, 4, 5]);
+      expect(json.containsKey('triggerOnEntry'), isFalse);
+
+      final restored = LocationAlarm.fromJson(json);
+      expect(restored.everyEntry, isTrue);
+      expect(restored.repeats, isTrue);
+      expect(restored.triggerOnEntry, 1);
+      expect(restored.scheduleLabel, 'Always (Weekdays)');
+      expect(restored.scheduleSummary, 'Always (Weekdays)');
+    });
+
+    test('legacy JSON without everyEntry loads as false', () {
+      final restored = LocationAlarm.fromJson(_alarm().toJson());
+      expect(restored.everyEntry, isFalse);
+      expect(restored.repeats, isFalse);
+    });
+  });
+
+  group('TriggerType (on leaving)', () {
+    test('defaults to arrive and omits triggerType in JSON', () {
+      final alarm = _alarm();
+      expect(alarm.triggerType, TriggerType.arrive);
+      expect(alarm.isExitTrigger, isFalse);
+      expect(alarm.toJson().containsKey('triggerType'), isFalse);
+    });
+
+    test('round-trips exit trigger and disables autoEndOnExit & triggerOnEntry', () {
+      final original = _alarm(repeatDays: RepeatSchedule.daily).copyWith(
+        triggerType: TriggerType.exit,
+        autoEndOnExit: true,
+        triggerOnEntry: 3,
+      );
+      expect(original.isExitTrigger, isTrue);
+      expect(original.autoEndOnExit, isFalse);
+      expect(original.effectiveAutoEndOnExit, isFalse);
+      expect(original.triggerOnEntry, 1);
+      expect(original.scheduleSummary, 'On leaving, Every day');
+
+      final json = original.toJson();
+      expect(json['triggerType'], 'exit');
+      expect(json.containsKey('autoEndOnExit'), isFalse);
+      expect(json.containsKey('triggerOnEntry'), isFalse);
+
+      final restored = LocationAlarm.fromJson(json);
+      expect(restored.triggerType, TriggerType.exit);
+      expect(restored.isExitTrigger, isTrue);
+      expect(restored.autoEndOnExit, isFalse);
+      expect(restored.triggerOnEntry, 1);
+    });
+  });
+
+  group('autoEndOnExit (opt-in only)', () {
+    test('defaults to false and omits the key in JSON', () {
+      final alarm = _alarm();
+      expect(alarm.autoEndOnExit, isFalse);
+      expect(alarm.effectiveAutoEndOnExit, isFalse);
+      expect(alarm.toJson().containsKey('autoEndOnExit'), isFalse);
+    });
+
+    test('persists true when explicitly enabled on an arrival alarm', () {
+      final original = _alarm().copyWith(autoEndOnExit: true);
+      final json = original.toJson();
+      expect(json['autoEndOnExit'], isTrue);
+      final restored = LocationAlarm.fromJson(json);
+      expect(restored.autoEndOnExit, isTrue);
+      expect(restored.effectiveAutoEndOnExit, isTrue);
+    });
+
+    test('legacy JSON without autoEndOnExit loads as false', () {
+      final legacy = {
+        'id': 'legacy-auto',
+        'label': 'Shop',
+        'latitude': 23.8103,
+        'longitude': 90.4125,
+        'radiusMeters': 500.0,
+        'isActive': true,
+        'createdAt': '2026-01-01T08:30:00.000Z',
+      };
+      expect(LocationAlarm.fromJson(legacy).autoEndOnExit, isFalse);
+    });
+  });
 }

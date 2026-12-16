@@ -3,6 +3,17 @@
 All notable changes to LocReminder are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.2.1] - 2026-12-16
+
+### Added
+- **Trigger on leaving.** Choose whether a reminder fires when **Arriving** in or **Leaving** your chosen area, with exit-aware alarm and notification wording. (#21)
+- **"Always" repeat mode & cleaner schedule sheet.** Split frequency (**Once** / **Daily** / **Always**) from weekday chips so an alarm can ring on every re-entry (or every exit) on the days you pick. (#20)
+- **Opt-in auto-stop on exit.** Optional per-alarm switch (off by default, with confirmation prompt) that stops a ringing arrival alarm automatically if you leave the chosen area. (#20)
+- **Faster map editing & aiming.** "Add alarm" now opens at the current map view center instead of jumping back to GPS, and long-pressing any alarm pin on the map opens edit mode directly. (#20)
+
+### Changed
+- **Accessibility & layout polish.** Added TalkBack labels and 48×48 dp touch targets on alarm map pins (keeping the pin tip pinned to the exact coordinate), font-scale-safe segmented controls, and safe-area handling on the schedule sheet.
+
 ## [2.2.0] - 2026-12-05
 
 ### Added
